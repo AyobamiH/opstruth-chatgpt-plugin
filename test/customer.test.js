@@ -62,6 +62,22 @@ test("a missing manifest read never appears as a clean map", async (t) => {
   assert.match(r.structuredContent.warnings.join(" "), /package.json/);
 });
 
+test("a failed optional read retains the pinned tree, but never reports clean coverage or uses short contents", async (t) => {
+  const fixture = install(t);
+  for (const read of [
+    () => { throw new TypeError("simulated upstream interruption"); },
+    () => new Response('{"scripts":{"bogus":"x"}}'),
+  ]) {
+    globalThis.fetch = async request => request.url.endsWith("/package.json") ? read() : fixture(request);
+    const r = await callTool("opstruth_inspect_repository", { repository_url: repo });
+    assert.equal(r.structuredContent.status, "partial");
+    assert.equal(r.structuredContent.repository.headCommitSha, head);
+    assert.deepEqual(r.structuredContent.map.packageScriptNames, []);
+    assert.match(r.structuredContent.warnings.join(" "), /package.json/);
+    assert.doesNotMatch(JSON.stringify(r), /simulated upstream interruption|bogus/);
+  }
+});
+
 test("archive-only evidence never verifies a default branch, CI or named licence", async (t) => {
   install(t, installRateLimitedGithubFetchMock);
   const snapshot = await loadRepositorySnapshot(repo);

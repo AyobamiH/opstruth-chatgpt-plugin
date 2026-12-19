@@ -410,8 +410,16 @@ async function fetchSelectedFiles(repository, branch, tree) {
   const files = [];
   let total = 0;
   for (let index = 0; index < selected.length; index += 10) {
-    const batch = await Promise.all(selected.slice(index, index + 10).map((entry) => fetchRawFile(repository, branch, entry)));
-    for (const file of batch.filter(Boolean)) {
+    // Optional blob failures are coverage gaps. Never substitute a different revision or use partial bytes.
+    const batch = await Promise.allSettled(selected.slice(index, index + 10).map((entry) => fetchRawFile(repository, branch, entry)));
+    for (const item of batch) {
+      if (item.status === "rejected") {
+        // fetch rejects network failures with TypeError. Keep hard safety and parsing errors fatal.
+        if (item.reason instanceof TypeError || ["AbortError", "TimeoutError", "NetworkError"].includes(item.reason?.name)) continue;
+        throw item.reason;
+      }
+      if (!item.value || item.value.truncated) continue;
+      const file = item.value;
       const bytes = new TextEncoder().encode(file.text).byteLength;
       if (total + bytes > MAX_TOTAL_BYTES) return files;
       files.push(file);
