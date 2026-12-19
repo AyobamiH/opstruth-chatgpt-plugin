@@ -3,7 +3,7 @@ export function mcpRequest(id, method, params = {}) {
     path: "/mcp",
     init: {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", dnt: "1" },
       body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
     },
   };

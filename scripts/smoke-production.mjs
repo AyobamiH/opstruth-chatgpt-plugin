@@ -1,7 +1,8 @@
+import { PLUGIN_VERSION } from "../src/version.js";
 import { compareInternalAndExternalProbes, mcpRequest } from "./lib/production-smoke.mjs";
 
 const endpoint = String(process.env.OPSTRUTH_PRODUCTION_URL || "https://mcp.opstruth.io").replace(/\/$/, "");
-const expectedVersion = process.env.OPSTRUTH_EXPECTED_VERSION || "0.4.0";
+const expectedVersion = process.env.OPSTRUTH_EXPECTED_VERSION || PLUGIN_VERSION;
 const expectedCommit = process.env.OPSTRUTH_EXPECTED_COMMIT || null;
 const expectedTools = 21;
 const errors = [];

@@ -8,7 +8,7 @@ import { PLUGIN_VERSION } from "./version.js";
 import { githubAppHealth } from "./github-app.js";
 
 const SERVER = { name: "opstruth", version: PLUGIN_VERSION };
-const INSTRUCTIONS = "Use OpsTruth for evidence-first public GitHub and user-supplied HTTPS health checks. Inspect before broad audits and prefer the narrowest matching tool. Use signed Evidence Graph snapshots when repository, commit, CI and optional runtime observations must be bound to one subject; compare only compatible caller-held snapshots. Verify execution outcomes only from a complete request, authorisation and receipt chain with separate authoritative authorizer and executor fingerprint allowlists, and never infer success from the receipt state. For DoneState, attest only a sealed v2 handoff and return the signed result for separate submission; OpsTruth never calls DoneState or changes its run. Never ask for credentials, infer build success from static files or mutate the target. Use the render tool only after a data tool returns a final report.";
+const INSTRUCTIONS = "Use OpsTruth for evidence-first public GitHub and user-supplied HTTPS health checks. Start with the public repository root (owner/name), inspect the default branch and show the observed commit and any coverage gaps. Use the narrowest matching follow-up. If a revision differs from the one requested, stop and explain the mismatch. Use signed Evidence Graph snapshots when repository, commit, CI and optional runtime observations must be bound to one subject; compare only compatible caller-held snapshots. Verify execution outcomes only from a complete request, authorisation and receipt chain with separate authoritative authorizer and executor fingerprint allowlists, and never infer success from the receipt state. For DoneState, attest only a sealed v2 handoff and return the signed result for separate submission; OpsTruth never calls DoneState or changes its run. Never ask for credentials, infer build success from static files or mutate the target. Use the render tool only after a data tool returns a final report.";
 
 function rpcResult(id, result) {
   return { jsonrpc: "2.0", id, result };
@@ -50,10 +50,13 @@ async function handleRpc(payload, request, env, ctx, options = {}) {
       return response;
     } catch (error) {
       recordToolEvent(env, ctx, request, { tool: params.name, outcome: "error", status: 200, latencyMs: Date.now() - started, errorCategory: classifyToolError(error) });
+      const nextSafeStep = params.name === "opstruth_inspect_repository" || params.name === "opstruth_audit_repository"
+        ? "Check the public GitHub root (owner/name). Remove any branch, file or PR path. Never send credentials. If rate limited, wait for GitHub to reset the limit."
+        : null;
       return rpcResult(id, {
         isError: true,
-        content: [{ type: "text", text: `OpsTruth could not complete the read-only check: ${asErrorMessage(error)}` }],
-        structuredContent: { status: "blocked", error: asErrorMessage(error), changedState: false },
+        content: [{ type: "text", text: `OpsTruth could not complete the read-only check: ${asErrorMessage(error)}${nextSafeStep ? " " + nextSafeStep : ""}` }],
+        structuredContent: { status: "blocked", error: asErrorMessage(error), changedState: false, ...(nextSafeStep ? { nextSafeStep } : {}) },
       });
     }
   }

@@ -5,6 +5,8 @@ description: Use this when a user asks how a public GitHub application is wired,
 
 # Trace Application
 
+Confirm the tool is connected. Report its absence instead of inferring a trace. For a multi-tool trace, compare the returned repository and commit each time. Stop joining evidence if the commit changes. Show the route, exact source path, handler evidence and the first unresolved link. Treat a redirect to a different path as unresolved for the requested route.
+
 1. Call `opstruth_trace_routes` to discover file-system and declared routes.
 2. Call `opstruth_review_api_contracts` for API handlers, OpenAPI files, GraphQL surfaces and contract artifacts.
 3. Call `opstruth_audit_environment` for environment variable names and configuration surfaces without values.

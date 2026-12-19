@@ -65,14 +65,20 @@ export function planWorkflow(objective, repositoryUrl = null) {
   const requested = String(objective || "").trim();
   if (!requested) throw new Error("objective_required");
   const lower = requested.toLowerCase();
-  const mutatingIntent = WRITE_TERMS.filter((term) => lower.includes(term));
+  const comparing = /\b(?:compare|changed|drift|delta|since)\b/.test(lower) && /\b(?:snapshots?|baseline|evidence)\b/.test(lower);
+  // Keep conservative gates for action verbs, including "deploying" and "rewrite".
+  const intentText = comparing ? lower.replace(/\bchanged\b/g, "") : lower;
+  const mutatingIntent = WRITE_TERMS.filter((term) => intentText.includes(term));
   const discovered = discoverCapabilities(requested);
-  const selected = unique([
+  const selected = comparing ? [
+    ...(repositoryUrl ? ["opstruth_inspect_repository", "opstruth_snapshot_evidence"] : []),
+    "opstruth_compare_snapshots",
+  ] : unique([
     repositoryUrl ? "opstruth_inspect_repository" : null,
     discovered.recommendation?.tool,
     ...discovered.alternatives.slice(0, 2).map((item) => item.tool),
   ]);
-  if (repositoryUrl && !selected.includes("opstruth_audit_repository") && /audit|verify|ready|truth/.test(lower)) {
+  if (!comparing && repositoryUrl && !selected.includes("opstruth_audit_repository") && /audit|verify|ready|truth/.test(lower)) {
     selected.push("opstruth_audit_repository");
   }
   return {
@@ -80,7 +86,12 @@ export function planWorkflow(objective, repositoryUrl = null) {
     objective: requested,
     repositoryUrl,
     authority: mutatingIntent.length ? "read_then_approval_required" : "read_only",
-    stages: selected.map((tool, index) => ({ order: index + 1, tool, state: "not_started", changedState: false })),
+    stages: selected.map((tool, index) => ({
+      order: index + 1, tool, state: "not_started", changedState: false,
+      ...(tool === "opstruth_compare_snapshots" ? {
+        requires: "Supply the prior and current snapshots for the same subject and independently trusted signer fingerprints. Stop if trust or scope differs.",
+      } : {}),
+    })),
     approvalGates: mutatingIntent.length
       ? [{ before: "external mutation", reason: `Mutating intent detected: ${mutatingIntent.join(", ")}`, availableInPublicPlugin: false }]
       : [],

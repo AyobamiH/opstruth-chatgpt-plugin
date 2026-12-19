@@ -95,7 +95,7 @@ test("rate-limited GitHub API falls back to a bounded public archive", async () 
     assert.equal(snapshot.files.some((file) => file.path === ".env"), false);
 
     const audit = fullAudit(snapshot);
-    assert.equal(audit.status, "complete");
+    assert.equal(audit.status, "partial");
     assert.equal(audit.changedState.changed, false);
     assert.ok(audit.details.deployment.platforms.includes("Cloudflare"));
   } finally {
@@ -129,7 +129,7 @@ test("migration review uses a dedicated read set when generic selection is exhau
     tree: [
       { path: "package.json", type: "blob", size: 100, sha: "package" },
       ...Array.from({ length: 35 }, (_, index) => ({ path: `services/${String(index).padStart(2, "0")}/wrangler.json`, type: "blob", size: 20, sha: `config-${index}` })),
-      { path: migrationPath, type: "blob", size: 80, sha: "migration" },
+      { path: migrationPath, type: "blob", size: Buffer.byteLength("DROP TABLE accounts;"), sha: "migration" },
     ],
   };
   globalThis.fetch = async (request) => {
@@ -152,6 +152,12 @@ test("migration review uses a dedicated read set when generic selection is exhau
     assert.equal(review.migrations.coverage.discovered.count, 1);
     assert.equal(review.migrations.coverage.inspected.count, 1);
     assert.deepEqual(review.migrations.riskIndicators, [{ kind: "drop-operation", path: migrationPath }]);
+
+    crowdedTree.tree.at(-1).size += 1;
+    const shortRead = reviewMigrations(await loadRepositorySnapshot("Example/project"));
+    assert.equal(shortRead.status, "partial");
+    assert.equal(shortRead.migrations.coverage.inspected.count, 0);
+    assert.deepEqual(shortRead.migrations.coverage.omitted.items, [{ path: migrationPath, reason: "truncated" }]);
   } finally {
     restore();
   }
@@ -161,13 +167,13 @@ test("migration cap exhaustion and truncated trees remain explicitly partial", a
   const restore = installGithubFetchMock();
   const fixtureFetch = globalThis.fetch;
   const migrationEntries = Array.from({ length: 13 }, (_, index) => ({
-    path: `migrations/${String(index).padStart(2, "0")}.sql`, type: "blob", size: 20, sha: `migration-${index}`,
+    path: `migrations/${String(index).padStart(2, "0")}.sql`, type: "blob", size: Buffer.byteLength("ALTER TABLE accounts ADD COLUMN note text;"), sha: `migration-${index}`,
   }));
   let truncated = false;
   globalThis.fetch = async (request) => {
     const url = new URL(typeof request === "string" ? request : request.url);
     if (url.hostname === "api.github.com" && url.pathname.includes("/git/trees/")) {
-      return Response.json({ sha: "tree-migrations", truncated, tree: migrationEntries });
+      return Response.json({ sha: repositoryTree.sha, truncated, tree: migrationEntries });
     }
     if (url.hostname === "raw.githubusercontent.com") return new Response("ALTER TABLE accounts ADD COLUMN note text;");
     return fixtureFetch(request);

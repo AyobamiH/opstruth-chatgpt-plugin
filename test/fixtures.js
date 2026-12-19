@@ -15,7 +15,7 @@ export const repositoryMetadata = {
 };
 
 export const repositoryTree = {
-  sha: "tree123",
+  sha: "a".repeat(40),
   truncated: false,
   tree: [
     { path: "package.json", type: "blob", size: 180, sha: "1" },
@@ -64,10 +64,14 @@ export function installGithubFetchMock() {
       return Response.json(repositoryMetadata);
     }
     if (url.hostname === "api.github.com" && url.pathname.includes("/git/trees/")) {
-      return Response.json(repositoryTree);
+      return Response.json({
+        ...repositoryTree,
+        tree: repositoryTree.tree.map(entry => Object.hasOwn(fileBodies, entry.path)
+          ? { ...entry, size: Buffer.byteLength(fileBodies[entry.path]) } : entry),
+      });
     }
     if (url.hostname === "api.github.com" && url.pathname.endsWith("/branches/main")) {
-      return Response.json({ name: "main", protected: true, commit: { sha: "1111111111111111111111111111111111111111" } });
+      return Response.json({ name: "main", protected: true, commit: { sha: "1".repeat(40), commit: { tree: { sha: repositoryTree.sha } } } });
     }
     if (url.hostname === "api.github.com" && url.pathname.endsWith("/actions/runs")) {
       return Response.json({
@@ -89,11 +93,11 @@ export function installGithubFetchMock() {
     if (url.hostname === "api.github.com" && url.pathname.endsWith("/commits/1111111111111111111111111111111111111111/check-runs")) {
       return Response.json({
         total_count: 1,
-        check_runs: [{ id: 201, name: "verify", status: "completed", conclusion: "success", html_url: "https://github.com/Example/project/runs/201" }],
+        check_runs: [{ id: 201, head_sha: "1".repeat(40), name: "verify", status: "completed", conclusion: "success", html_url: "https://github.com/Example/project/runs/201" }],
       });
     }
     if (url.hostname === "api.github.com" && url.pathname.endsWith("/commits/1111111111111111111111111111111111111111/status")) {
-      return Response.json({ state: "success", statuses: [{ context: "ci", state: "success", target_url: "https://github.com/Example/project/actions/runs/101" }] });
+      return Response.json({ sha: "1".repeat(40), total_count: 1, state: "success", statuses: [{ context: "ci", state: "success", target_url: "https://github.com/Example/project/actions/runs/101" }] });
     }
     if (url.hostname === "raw.githubusercontent.com") {
       const parts = url.pathname.split("/").filter(Boolean);

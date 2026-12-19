@@ -293,7 +293,10 @@ function summary(report) {
   const repository = report.repository?.fullName ? ` for ${report.repository.fullName}` : "";
   const warnings = Array.isArray(report.warnings) ? report.warnings.length : 0;
   const failures = Array.isArray(report.failures) ? report.failures.length : 0;
-  return `OpsTruth ${report.skill?.name || report.status || "result"}${repository}: ${warnings} warning(s), ${failures} failure(s), no state changed.`;
+  const commit = report.repository?.headCommitSha;
+  const subject = commit ? ` at ${commit.slice(0, 12)}` : " (commit unconfirmed)";
+  const next = report.nextStep ? ` ${report.nextStep.reason} Next tool: ${report.nextStep.tool}.` : "";
+  return `OpsTruth ${report.skill?.name || "result"}${repository}${subject}: ${report.status}, ${warnings} warning(s), ${failures} failure(s), no state changed.${next}`;
 }
 
 export async function callTool(name, args = {}, env = {}, ctx = {}, options = {}) {
@@ -318,7 +321,7 @@ export async function callTool(name, args = {}, env = {}, ctx = {}, options = {}
     return textResult(report, "OpsTruth verifier identity: " + report.signerFingerprint + ". No trust decision was made and no state changed.");
   }
   if (REPOSITORY_HANDLERS.has(name)) {
-    const snapshot = await loadRepositorySnapshot(args.repository_url, env, ctx);
+    const snapshot = await loadRepositorySnapshot(args.repository_url, env, ctx, { mapOnly: name === "opstruth_inspect_repository" });
     const report = await withReceipt(await REPOSITORY_HANDLERS.get(name)(snapshot, args), env);
     return textResult(report, summary(report));
   }

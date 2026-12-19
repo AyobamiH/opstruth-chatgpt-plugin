@@ -5,24 +5,26 @@ import { PLUGIN_VERSION } from "./version.js";
 const SOURCE_VERSION = PLUGIN_VERSION;
 
 function report(snapshot, skill) {
+  const warnings = [];
+  if (snapshot.limits.treeTruncated) warnings.push("GitHub truncated the recursive tree response.");
+  if (snapshot.limits.archiveFallback) warnings.push("Only a bounded archive was available. GitHub branch and CI details remain unverified.");
+  if (snapshot.limits.unread?.length && !(skill === "migration-review" && snapshot.capabilityCoverage?.migrations)) warnings.push(`Selected files could not be read within limits: ${snapshot.limits.unread.join(", ")}.`);
   return {
     contractVersion: "1.0.0",
     skill: { name: skill, version: SOURCE_VERSION },
     repository: snapshot.repository,
-    status: "complete",
+    status: warnings.length ? "partial" : "complete",
     verdict: {
       code: "insufficient_evidence",
       label: "Insufficient evidence",
       summary: "This is read-only public evidence; it does not prove fresh execution, runtime correctness or deployment readiness.",
     },
     confidence: {
-      level: snapshot.limits.treeTruncated ? "medium" : "high",
-      reason: snapshot.limits.treeTruncated
-        ? "GitHub reported a truncated repository tree."
-        : "Repository identity and the bounded public tree were inspected.",
+      level: warnings.length ? "medium" : "high",
+      reason: warnings[0] || "Repository identity and the bounded public tree were inspected.",
     },
     verified: [],
-    warnings: snapshot.limits.treeTruncated ? ["GitHub truncated the recursive tree response."] : [],
+    warnings,
     failures: [],
     skipped: [],
     notVerified: [
@@ -69,6 +71,7 @@ function assessWorkflowRuns(githubStatus) {
   if (terminalNonSuccess.length) return signalAssessment("RISKY", "exact_head_workflow_not_successful", terminalNonSuccess);
   const incomplete = exactHead.filter((run) => run.status !== "completed" || !run.conclusion);
   if (incomplete.length) return signalAssessment("UNPROVEN", "exact_head_workflow_incomplete", incomplete);
+  if (githubStatus.workflowRuns.totalObserved !== exactHead.length) return signalAssessment("UNPROVEN", "incomplete_workflowRuns_page");
   return signalAssessment("VERIFIED", "all_observed_exact_head_workflows_succeeded", exactHead);
 }
 
@@ -77,10 +80,12 @@ function assessCheckRuns(githubStatus) {
   const checks = githubStatus.checkRuns.latest || [];
   if (!githubStatus.headCommitSha) return signalAssessment("UNPROVEN", "head_commit_unavailable");
   if (!checks.length) return signalAssessment("UNPROVEN", "no_exact_head_check_runs");
+  if (checks.some(run => run.headSha !== githubStatus.headCommitSha)) return signalAssessment("UNPROVEN", "check_run_head_unconfirmed");
   const terminalNonSuccess = checks.filter((run) => run.status === "completed" && run.conclusion !== "success");
   if (terminalNonSuccess.length) return signalAssessment("RISKY", "exact_head_check_run_not_successful", terminalNonSuccess);
   const incomplete = checks.filter((run) => run.status !== "completed" || !run.conclusion);
   if (incomplete.length) return signalAssessment("UNPROVEN", "exact_head_check_run_incomplete", incomplete);
+  if (githubStatus.checkRuns.totalObserved !== checks.length) return signalAssessment("UNPROVEN", "incomplete_checkRuns_page");
   return signalAssessment("VERIFIED", "all_observed_exact_head_checks_succeeded", checks);
 }
 
@@ -89,6 +94,7 @@ function assessCommitStatus(githubStatus) {
   if (!githubStatus.headCommitSha) return signalAssessment("UNPROVEN", "head_commit_unavailable");
   const contexts = githubStatus.commitStatus.contexts || [];
   if (!contexts.length) return signalAssessment("UNPROVEN", "combined_status_has_no_contexts");
+  if (githubStatus.commitStatus.headSha !== githubStatus.headCommitSha) return signalAssessment("UNPROVEN", "commit_status_head_unconfirmed");
   const risky = contexts.filter((status) => ["failure", "error"].includes(status.state));
   if (["failure", "error"].includes(githubStatus.commitStatus.state) || risky.length) {
     return signalAssessment("RISKY", "exact_head_commit_status_failed", risky.length ? risky : contexts);
@@ -97,6 +103,7 @@ function assessCommitStatus(githubStatus) {
   if (githubStatus.commitStatus.state !== "success" || incomplete.length) {
     return signalAssessment("UNPROVEN", "exact_head_commit_status_incomplete", incomplete.length ? incomplete : contexts);
   }
+  if (githubStatus.commitStatus.totalObserved !== contexts.length) return signalAssessment("UNPROVEN", "incomplete_commitStatus_page");
   return signalAssessment("VERIFIED", "all_exact_head_commit_status_contexts_succeeded", contexts);
 }
 
@@ -109,9 +116,13 @@ function applySignalAssessment(result, label, assessment) {
 export function inspectRepository(snapshot) {
   const result = report(snapshot, "repo-map");
   const allPaths = paths(snapshot);
+  if (fileMap(snapshot).has("package.json") && !packageJson(snapshot)) {
+    result.status = "partial";
+    result.warnings.push("Could not parse the root package.json. Package scripts are unverified.");
+  }
   const topLevel = unique(allPaths.map((path) => path.split("/")[0])).sort();
   const manifests = allPaths.filter((path) => /(?:^|\/)(?:package\.json|pyproject\.toml|cargo\.toml|go\.mod|pom\.xml|composer\.json)$/i.test(path));
-  const workflows = allPaths.filter((path) => path.startsWith(".github/workflows/"));
+  const workflows = allPaths.filter((path) => /^\.github\/workflows\/[^/]+\.ya?ml$/i.test(path));
   const migrations = allPaths.filter((path) => /(?:^|\/)migrations?\//i.test(path));
   const tests = allPaths.filter((path) => /(?:^|\/)(?:test|tests|__tests__)\//i.test(path) || /\.(?:test|spec)\.[^.]+$/i.test(path));
   result.map = {
@@ -122,7 +133,12 @@ export function inspectRepository(snapshot) {
     tests: bounded(tests, 100),
     packageScriptNames: packageScripts(snapshot),
   };
-  result.verified.push("Public repository identity", "Default branch", "Bounded repository tree", "Visible manifests and workflow paths");
+  result.verified.push("Public repository identity", "Bounded repository tree", "Visible manifests and workflow paths");
+  if (snapshot.limits.archiveFallback) result.notVerified.push("Default branch");
+  else result.verified.push("Default branch");
+  result.nextStep = result.status === "partial"
+    ? { tool: "opstruth_inspect_repository", reason: "Resolve the reported coverage gap before relying on the map." }
+    : { tool: "opstruth_audit_repository", reason: "Review this public repository for risks and missing evidence before handoff." };
   result.evidence.push(evidencePath("Repository metadata", snapshot.repository.htmlUrl));
   result.evidence.push(evidencePath("Tree identity", snapshot.repository.headTreeSha || "GitHub tree response"));
   return result;
@@ -184,13 +200,13 @@ function routeFromFile(path) {
   const normalized = path.replace(/^src\//, "");
   let match = normalized.match(/^app\/(?:(.*)\/)?(page|route)\.(?:js|jsx|ts|tsx)$/);
   if (match) {
-    const clean = String(match[1] || "").split("/").filter((part) => part && !/^\(.+\)$/.test(part)).join("/");
+    const clean = String(match[1] || "").split("/").filter((part) => part && !/^\(.+\)$/.test(part) && !part.startsWith("@")).join("/");
     return { path: `/${clean}`.replace(/\/+/g, "/"), kind: match[2] === "route" ? "api-handler" : "page", source: path };
   }
   match = normalized.match(/^pages\/(.*)\.(?:js|jsx|ts|tsx)$/);
   if (match && !/^_(?:app|document|error)$/.test(match[1])) {
-    const clean = match[1].replace(/\/index$/, "");
-    return { path: `/${clean}`.replace(/\/+/g, "/"), kind: clean.startsWith("api/") ? "api-handler" : "page", source: path };
+    const clean = match[1].replace(/(^|\/)index$/, "");
+    return { path: `/${clean}`.replace(/\/+/g, "/"), kind: clean === "api" || clean.startsWith("api/") ? "api-handler" : "page", source: path };
   }
   return null;
 }
@@ -207,6 +223,11 @@ function extractedRoutes(file) {
     const normalized = normalizedRoute(path);
     if (normalized) routes.push({ path: normalized, kind, ...(method ? { method } : {}), source: file.path });
   };
+
+  if (!/\.(?:[cm]?[jt]sx?|json|ya?ml)$/i.test(file.path)) return routes;
+  // A literal Worker guard describes a static path, without establishing reachability.
+  const pathGuard = /^\s*(?:else\s+)?if\s*\(\s*(?:url|new URL\(request\.url\))\.pathname\s*===\s*(["'])(\/[^"'\r\n]*)\1/gm;
+  for (const match of file.text.matchAll(pathGuard)) add(match[2], "pathname-guard");
 
   const methodPattern = /\b(?:app|router|server|api|fastify|hono)\s*\.\s*(get|post|put|patch|delete|options|head|all|use)\s*\(\s*(["'`])([^"'`\r\n]+)\2/g;
   for (const match of file.text.matchAll(methodPattern)) add(match[3], "http-handler", match[1].toUpperCase());
@@ -235,7 +256,7 @@ export function staticRoutes(snapshot) {
 export function traceRoutes(snapshot) {
   const result = report(snapshot, "route-trace");
   result.routes = bounded(staticRoutes(snapshot), 250);
-  result.verified.push("Statically visible file-system, Express-style, router and contract route patterns");
+  if (result.routes.length) result.verified.push("Static route patterns in the bounded selection");
   if (!result.routes.length) result.warnings.push("No route patterns were found in the bounded source selection.");
   result.notVerified.push("Route reachability", "Middleware effects", "Authentication behavior", "Live responses");
   result.evidence.push(evidencePath("Route sources", result.routes.map((route) => route.source)));
@@ -315,11 +336,11 @@ export function reviewMigrations(snapshot) {
 export function checkGithubHandoff(snapshot) {
   const result = report(snapshot, "github-handoff");
   const allPaths = paths(snapshot);
-  const workflows = allPaths.filter((path) => path.startsWith(".github/workflows/"));
+  const workflows = allPaths.filter((path) => /^\.github\/workflows\/[^/]+\.ya?ml$/i.test(path));
   const licenceFiles = allPaths.filter((path) => /(?:^|\/)licen[cs]e(?:\.|$)/i.test(path));
   const externalLicenceFiles = licenceFiles.filter((path) => /(?:^|\/)(?:node_modules|vendor|third[_-]?party|openai-cookbook|openclaw-docs|cookbook)(?:\/|$)/i.test(path));
   const projectLicenceFiles = licenceFiles.filter((path) => !externalLicenceFiles.includes(path));
-  const githubSpdx = snapshot.repository.license || null;
+  const githubSpdx = snapshot.repository.license === "NOASSERTION" ? null : snapshot.repository.license || null;
   const licenceStatus = githubSpdx && projectLicenceFiles.length ? "consistent"
     : githubSpdx ? "metadata_only"
       : projectLicenceFiles.length ? "tree_only" : "absent";
@@ -345,7 +366,8 @@ export function checkGithubHandoff(snapshot) {
     },
   };
   result.githubHandoff = signals;
-  result.verified.push("Visible GitHub workflow and handoff files", "Package script names");
+  if (workflows.length) result.verified.push("Visible GitHub workflow files");
+  if (signals.packageScriptNames.length) result.verified.push("Package script names");
   if (!workflows.length) result.warnings.push("No GitHub Actions workflow was visible.");
   if (!signals.pullRequestTemplate) result.warnings.push("No pull request template was visible.");
   if (licenceStatus === "tree_only") result.warnings.push("A licence file is visible, but GitHub did not report a recognised SPDX licence.");
@@ -361,7 +383,11 @@ export function checkGithubHandoff(snapshot) {
   if (githubStatus?.branchProtection?.available) {
     result.verified.push("Default-branch protection flag");
     if (!githubStatus.branchProtection.protected) result.warnings.push("GitHub reports that the default branch is not protected.");
-  } else result.notVerified.push("Branch protection");
+  } else {
+    result.status = "partial";
+    result.notVerified.push("Branch protection");
+  }
+  if (Object.values(signals.signalAssessments).some(s => s.verdict === "UNPROVEN")) result.status = "partial";
   result.notVerified.push("Review approvals", "Unpushed local commits");
   result.evidence.push(evidencePath("Workflow paths", workflows));
   if (githubStatus?.workflowRuns?.latest?.length) {
@@ -408,6 +434,8 @@ export function fullAudit(snapshot) {
   result.sections = Object.fromEntries(Object.entries(sections).map(([key, value]) => [key, {
     status: value.status,
     verified: value.verified,
+    failures: value.failures,
+    notVerified: value.notVerified,
     warnings: value.warnings,
   }]));
   result.verified = unique(Object.values(sections).flatMap((section) => section.verified));
@@ -428,9 +456,14 @@ export function fullAudit(snapshot) {
   result.evidence = unique(Object.values(sections).flatMap((section) => section.evidence).map((entry) => JSON.stringify(entry)))
     .map((entry) => JSON.parse(entry));
   if (Object.values(sections).some((section) => section.status !== "complete")) result.status = "partial";
+  result.nextStep = snapshot.limits.archiveFallback || sections.githubHandoff.failures.length || sections.githubHandoff.status === "partial"
+    ? { tool: "opstruth_check_github_handoff", reason: "Review missing or unsuccessful GitHub signals on this exact commit before relying on CI." }
+    : result.status === "partial" || result.warnings.length || result.failures.length
+      ? { tool: "opstruth_audit_repository", reason: "Resolve the reported evidence gaps and repeat the audit on the next revision." }
+      : { tool: "opstruth_snapshot_evidence", reason: "Keep a signed baseline for comparison with the next revision." };
   result.verdict = result.failures.length
     ? { code: "not_ready", label: "Not ready", summary: "Blocking evidence failures remain." }
-    : result.warnings.length
+    : result.warnings.length || result.status === "partial"
       ? { code: "insufficient_evidence", label: "Insufficient evidence", summary: "Warnings or proof gaps remain; validate them before release." }
       : { code: "ready_for_live_validation", label: "Ready for live validation", summary: "Public evidence is internally consistent enough for the next approved validation step; it is not a production approval." };
   return result;

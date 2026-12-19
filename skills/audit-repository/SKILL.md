@@ -5,7 +5,11 @@ description: Use this when a user needs live, read-only evidence about a public 
 
 # Audit Repository
 
-Require a public GitHub repository URL or `owner/name`. Never ask for a token or secret.
+Require a public GitHub repository URL or `owner/name`. Never ask for a token or secret. Use the public repository root. If a link names a PR, file or branch, explain the default-branch scope before proceeding. Do not silently substitute a different revision.
+
+Check that the named OpsTruth tool is available before claiming a live check. If only the skill is installed, explain that the MCP connection is missing. Do not invent output or treat an unrelated integration as OpsTruth.
+
+For a first inspection, return the repository and observed commit, one useful path, the largest coverage gap and one justified next action. A partial archive cannot establish current CI. For a repeat visit, compare a caller-held, trusted baseline to a fresh snapshot of the same subject. Explain what changed and what remains unverified.
 
 1. Call `opstruth_inspect_repository` when the user needs orientation or a bounded map.
 2. Call `opstruth_audit_repository` when the user requests a broad audit.
