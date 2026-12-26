@@ -395,14 +395,26 @@ async function loadArchiveSnapshot(repository, ctx) {
   };
 }
 
+// Git hashes the byte length and original bytes, before any text decoding.
+async function matchesGitBlob(entry, bytes) {
+  if (entry.size !== bytes.byteLength || !/^[0-9a-f]{40}$/.test(entry.sha)) return false;
+  const header = new TextEncoder().encode(`blob ${bytes.byteLength}\0`);
+  const object = new Uint8Array(header.length + bytes.byteLength);
+  object.set(header);
+  object.set(bytes, header.length);
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-1", object));
+  return Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("") === entry.sha;
+}
+
 async function fetchRawFile(repository, branch, entry) {
   const encodedPath = entry.path.split("/").map(encodeURIComponent).join("/");
   const url = `https://raw.githubusercontent.com/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.repo)}/${encodeURIComponent(branch)}/${encodedPath}`;
   const response = await fetch(new Request(url, { headers: { "user-agent": `opstruth-chatgpt-plugin/${PLUGIN_VERSION}` } }));
   if (!response.ok) return null;
   const bytes = await readBounded(response.body, MAX_FILE_BYTES, "GitHub raw file");
-  const text = decoder.decode(bytes);
-  return { path: entry.path, text, truncated: Number(entry.size || 0) > bytes.byteLength };
+  if (entry.size > bytes.byteLength) return { path: entry.path, text: "", truncated: true };
+  if (!await matchesGitBlob(entry, bytes)) return null;
+  return { path: entry.path, text: decoder.decode(bytes), truncated: false };
 }
 
 async function fetchSelectedFiles(repository, branch, tree) {
@@ -595,7 +607,7 @@ export async function loadRepositorySnapshot(input, env = {}, ctx = {}, { mapOnl
   }
   const branch = metadata.default_branch;
   const completeTree = treePayload.tree;
-  const tree = bounded(completeTree, MAX_TREE_ENTRIES).map(({ path, type, size, sha }) => ({ path, type, size: size || 0, sha }));
+  const tree = bounded(completeTree, MAX_TREE_ENTRIES).map(({ path, type, size, sha }) => ({ path, type, size, sha }));
   const treeTruncated = Boolean(treePayload.truncated) || completeTree.length > MAX_TREE_ENTRIES;
   const ref = branchInfo.commit.sha;
   const selected = mapOnly ? tree.filter(entry => entry.path === "package.json") : tree;
@@ -699,7 +711,13 @@ async function optionalGithubAppApi(client, path, options = {}) {
   }
 }
 
-function decodeContentsFile(payload, entry) {
+function invalidGithubEvidence() {
+  return Object.assign(new Error("GitHub verification response did not match the requested revision"), {
+    code: "GITHUB_APP_RESPONSE_INVALID",
+  });
+}
+
+async function decodeContentsFile(payload, entry) {
   if (payload === null) return null;
   if (!payload || Array.isArray(payload) || payload.type !== "file" || payload.path !== entry.path
     || payload.sha !== entry.sha || payload.encoding !== "base64" || Number(payload.size) > MAX_FILE_BYTES) {
@@ -727,6 +745,7 @@ function decodeContentsFile(payload, entry) {
     throw error;
   }
   const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
+  if (!await matchesGitBlob(entry, bytes)) throw invalidGithubEvidence();
   return { path: entry.path, text: decoder.decode(bytes), truncated: false };
 }
 
@@ -752,12 +771,21 @@ export async function loadCommitVerificationEvidence({ repository: input, baseSh
   const encodedHead = encodeURIComponent(headSha);
   const encodedBase = encodeURIComponent(baseSha);
   const commitResult = await optionalGithubAppApi(client, `${repositoryPrefix}/commits/${encodedHead}`);
-  const treeResult = await optionalGithubAppApi(client, `${repositoryPrefix}/git/trees/${encodedHead}?recursive=1`);
+  const treeSha = commitResult.value?.commit?.tree?.sha;
+  if (commitResult.available && (commitResult.value?.sha !== headSha.toLowerCase() || !/^[0-9a-f]{40}$/.test(treeSha))) {
+    throw invalidGithubEvidence();
+  }
+  const treeResult = commitResult.available
+    ? await optionalGithubAppApi(client, `${repositoryPrefix}/git/trees/${treeSha}?recursive=1`)
+    : { available: false, reason: commitResult.reason };
+  if (treeResult.available && (treeResult.value?.sha !== treeSha || !Array.isArray(treeResult.value.tree))) {
+    throw invalidGithubEvidence();
+  }
   const compareResult = await optionalGithubAppApi(client, `${repositoryPrefix}/compare/${encodedBase}...${encodedHead}`);
   const checksResult = await optionalGithubAppApi(client, `${repositoryPrefix}/commits/${encodedHead}/check-runs?per_page=100`);
   const statusResult = await optionalGithubAppApi(client, `${repositoryPrefix}/commits/${encodedHead}/status`);
   const tree = Array.isArray(treeResult.value?.tree)
-    ? bounded(treeResult.value.tree, MAX_TREE_ENTRIES).map(({ path, type, size, sha }) => ({ path, type, size: size || 0, sha }))
+    ? bounded(treeResult.value.tree, MAX_TREE_ENTRIES).map(({ path, type, size, sha }) => ({ path, type, size, sha }))
     : [];
   const byPath = new Map(tree.map((entry) => [entry.path, entry]));
   const files = [];

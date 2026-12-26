@@ -1,9 +1,11 @@
+import { fixtureBlob } from "./fixtures.js";
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import test from "node:test";
 import { loadCommitVerificationEvidence } from "../src/github.js";
 
 const BASE = "1".repeat(40);
+const TREE = "3".repeat(40);
 const HEAD = "2".repeat(40);
 const CONTENT = "# selected verification evidence";
 const githubAppPrivateKey = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey;
@@ -52,10 +54,10 @@ function installVerificationFetch(options = {}) {
       });
     }
     if (url.pathname === `/repos/Example/project/commits/${HEAD}`) {
-      return Response.json({ sha: HEAD, html_url: `https://github.com/Example/project/commit/${HEAD}` });
+      return Response.json({ sha: options.head ?? HEAD, commit: options.missingTree ? {} : { tree: { sha: TREE } }, html_url: `https://github.com/Example/project/commit/${HEAD}` });
     }
-    if (url.pathname === `/repos/Example/project/git/trees/${HEAD}`) {
-      return Response.json({ sha: "tree", truncated: false, tree: [{ path: "README.md", type: "blob", size: Buffer.byteLength(CONTENT), sha: "readme-sha" }] });
+    if (url.pathname === `/repos/Example/project/git/trees/${TREE}`) {
+      return Response.json({ sha: options.tree ?? TREE, truncated: false, tree: [{ path: "README.md", type: "blob", size: Buffer.byteLength(CONTENT), sha: fixtureBlob(CONTENT).sha }] });
     }
     if (url.pathname === `/repos/Example/project/compare/${BASE}...${HEAD}`) {
       return Response.json({ status: "ahead", ahead_by: 1, behind_by: 0, files: [{ filename: "README.md", status: "modified" }] });
@@ -72,7 +74,7 @@ function installVerificationFetch(options = {}) {
       return Response.json(options.contentPayload || {
         type: "file",
         path: "README.md",
-        sha: "readme-sha",
+        sha: fixtureBlob(CONTENT).sha,
         size: Buffer.byteLength(CONTENT),
         encoding: "base64",
         content: Buffer.from(CONTENT).toString("base64"),
@@ -169,12 +171,14 @@ test("verification rejects mismatched, unsupported, or oversized Contents API ob
   const valid = {
     type: "file",
     path: "README.md",
-    sha: "readme-sha",
+    sha: fixtureBlob(CONTENT).sha,
     size: Buffer.byteLength(CONTENT),
     encoding: "base64",
     content: Buffer.from(CONTENT).toString("base64"),
   };
   for (const [name, contentPayload] of [
+    ["same-size substitution", { ...valid, content: Buffer.alloc(valid.size, 65).toString("base64") }],
+    ["changed size", { ...valid, size: 1, content: "YQ==" }],
     ["blob mismatch", { ...valid, sha: "different-blob" }],
     ["non-file", { ...valid, type: "dir" }],
     ["unsupported encoding", { ...valid, encoding: "utf-8" }],
@@ -206,5 +210,24 @@ test("rate-limited optional exact-head evidence records a typed observation limi
     assert.equal(evidence.checks.reason, "rate_limited");
   } finally {
     restore();
+  }
+});
+
+test("installation verification rejects inconsistent commit and tree identities", async (t) => {
+  for (const [name, options] of [
+    ["wrong commit", { head: BASE }],
+    ["missing tree", { missingTree: true }],
+    ["wrong tree", { tree: BASE }],
+  ]) {
+    await t.test(name, async () => {
+      const { restore } = installVerificationFetch(options);
+      try {
+        await assert.rejects(loadCommitVerificationEvidence({
+          repository: "Example/project", baseSha: BASE, headSha: HEAD, paths: ["README.md"],
+        }, appEnv()), { code: "GITHUB_APP_RESPONSE_INVALID" });
+      } finally {
+        restore();
+      }
+    });
   }
 });

@@ -1,3 +1,4 @@
+import { fixtureBlob } from "./fixtures.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFile } from "node:fs/promises";
@@ -9,6 +10,7 @@ import { pemBytes, sha256 } from "../src/utils.js";
 import { testSigningEnv } from "./protocol-fixtures.js";
 
 const BASE = "1".repeat(40);
+const TREE = "3".repeat(40);
 const HEAD = "2".repeat(40);
 const GENERATED_AT = "2026-08-28T12:00:00.000Z";
 const OBSERVED_AT = "2026-08-28T12:01:00.000Z";
@@ -96,12 +98,12 @@ function installFetchMock(
       return Response.json({ id: 424242, full_name: "Example/project", html_url: "https://github.com/Example/project", visibility: "public", private: false });
     }
     if (url.hostname === "api.github.com" && url.pathname === `/repos/Example/project/commits/${HEAD}`) {
-      return Response.json({ sha: HEAD, html_url: `https://github.com/Example/project/commit/${HEAD}` });
+      return Response.json({ sha: HEAD, commit: { tree: { sha: TREE } }, html_url: `https://github.com/Example/project/commit/${HEAD}` });
     }
-    if (url.hostname === "api.github.com" && url.pathname === `/repos/Example/project/git/trees/${HEAD}`) {
-      return Response.json({ sha: "tree", truncated: false, tree: [
-        { path: "README.md", type: "blob", size: readme.length, sha: "readme" },
-        { path: "package.json", type: "blob", size: 30, sha: "package" },
+    if (url.hostname === "api.github.com" && url.pathname === `/repos/Example/project/git/trees/${TREE}`) {
+      return Response.json({ sha: TREE, truncated: false, tree: [
+        { path: "README.md", type: "blob", ...fixtureBlob(readme) },
+        { path: "package.json", type: "blob", ...fixtureBlob('{"name":"fixture"}') },
       ] });
     }
     if (url.hostname === "api.github.com" && url.pathname === `/repos/Example/project/compare/${BASE}...${HEAD}`) {
@@ -120,12 +122,12 @@ function installFetchMock(
     }
     if (url.hostname === "api.github.com" && url.pathname === "/repos/Example/project/contents/README.md") {
       assert.equal(url.searchParams.get("ref"), HEAD);
-      return Response.json({ type: "file", path: "README.md", sha: "readme", size: Buffer.byteLength(readme), encoding: "base64", content: Buffer.from(readme).toString("base64") });
+      return Response.json({ type: "file", path: "README.md", ...fixtureBlob(readme), encoding: "base64", content: Buffer.from(readme).toString("base64") });
     }
     if (url.hostname === "api.github.com" && url.pathname === "/repos/Example/project/contents/package.json") {
       const body = '{"name":"fixture"}';
       assert.equal(url.searchParams.get("ref"), HEAD);
-      return Response.json({ type: "file", path: "package.json", sha: "package", size: Buffer.byteLength(body), encoding: "base64", content: Buffer.from(body).toString("base64") });
+      return Response.json({ type: "file", path: "package.json", ...fixtureBlob(body), encoding: "base64", content: Buffer.from(body).toString("base64") });
     }
     if (url.hostname === "raw.githubusercontent.com") assert.fail("verification evidence must not use anonymous raw GitHub reads");
     return new Response("unexpected", { status: 500 });

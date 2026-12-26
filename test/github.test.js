@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { loadRepositorySnapshot, parseRepository } from "../src/github.js";
 import { auditSecrets, checkGithubHandoff, fullAudit, reviewApiContracts, reviewMigrations, traceRoutes } from "../src/audits.js";
-import { installGithubFetchMock, installRateLimitedGithubFetchMock, repositoryTree } from "./fixtures.js";
+import { fixtureBlob, fileBodies, installGithubFetchMock, installRateLimitedGithubFetchMock, repositoryTree } from "./fixtures.js";
 
 test("repository parser accepts only public github identifiers", () => {
   assert.equal(parseRepository("Example/project").fullName, "Example/project");
@@ -127,9 +127,9 @@ test("migration review uses a dedicated read set when generic selection is exhau
   const crowdedTree = {
     ...repositoryTree,
     tree: [
-      { path: "package.json", type: "blob", size: 100, sha: "package" },
-      ...Array.from({ length: 35 }, (_, index) => ({ path: `services/${String(index).padStart(2, "0")}/wrangler.json`, type: "blob", size: 20, sha: `config-${index}` })),
-      { path: migrationPath, type: "blob", size: Buffer.byteLength("DROP TABLE accounts;"), sha: "migration" },
+      { path: "package.json", type: "blob", ...fixtureBlob(fileBodies["package.json"]) },
+      ...Array.from({ length: 35 }, (_, index) => ({ path: `services/${String(index).padStart(2, "0")}/wrangler.json`, type: "blob", ...fixtureBlob("{}") })),
+      { path: migrationPath, type: "blob", ...fixtureBlob("DROP TABLE accounts;") },
     ],
   };
   globalThis.fetch = async (request) => {
@@ -167,7 +167,7 @@ test("migration cap exhaustion and truncated trees remain explicitly partial", a
   const restore = installGithubFetchMock();
   const fixtureFetch = globalThis.fetch;
   const migrationEntries = Array.from({ length: 13 }, (_, index) => ({
-    path: `migrations/${String(index).padStart(2, "0")}.sql`, type: "blob", size: Buffer.byteLength("ALTER TABLE accounts ADD COLUMN note text;"), sha: `migration-${index}`,
+    path: `migrations/${String(index).padStart(2, "0")}.sql`, type: "blob", ...fixtureBlob("ALTER TABLE accounts ADD COLUMN note text;"),
   }));
   let truncated = false;
   globalThis.fetch = async (request) => {
@@ -228,6 +228,33 @@ test("GitHub handoff verifies only successful exact-head signals", async () => {
     const contextFreeResult = checkGithubHandoff(contextFree);
     assert.equal(contextFreeResult.githubHandoff.signalAssessments.commitStatus.verdict, "UNPROVEN");
     assert.equal(contextFreeResult.verified.includes("Exact-head combined commit-status success"), false);
+  } finally {
+    restore();
+  }
+});
+
+test("public reads bind the actual bytes to the selected tree before decoding", async () => {
+  const restore = installGithubFetchMock();
+  const base = globalThis.fetch;
+  try {
+    for (const body of ["", "café🌍", "trusted evidence"]) {
+      const blob = fixtureBlob(body);
+      for (const [value, metadata, valid] of [
+        [body, blob, true], [body + "!", blob, false], [body, { size: blob.size }, false],
+        [body, { sha: blob.sha }, false], ["A".repeat(blob.size), blob, !blob.size],
+      ]) {
+        globalThis.fetch = async (request) => {
+          const url = new URL(request.url);
+          if (url.pathname.includes("/git/trees/")) return Response.json({
+            sha: repositoryTree.sha, tree: [{ path: "package.json", type: "blob", ...metadata }],
+          });
+          if (url.hostname === "raw.githubusercontent.com") return new Response(value);
+          return base(request);
+        };
+        const result = await loadRepositorySnapshot("Example/project", {}, {}, { mapOnly: true });
+        assert.deepEqual(result.files.map(file => file.text), valid ? [body] : []);
+      }
+    }
   } finally {
     restore();
   }

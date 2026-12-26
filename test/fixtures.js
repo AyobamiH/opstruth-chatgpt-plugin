@@ -1,5 +1,12 @@
 import { gzipSync } from "node:zlib";
 
+import { createHash } from "node:crypto";
+
+export function fixtureBlob(text) {
+  const bytes = Buffer.from(text);
+  return { size: bytes.length, sha: createHash("sha1").update("blob " + bytes.length + "\0").update(bytes).digest("hex") };
+}
+
 export const repositoryMetadata = {
   id: 424242,
   full_name: "Example/project",
@@ -67,7 +74,7 @@ export function installGithubFetchMock() {
       return Response.json({
         ...repositoryTree,
         tree: repositoryTree.tree.map(entry => Object.hasOwn(fileBodies, entry.path)
-          ? { ...entry, size: Buffer.byteLength(fileBodies[entry.path]) } : entry),
+          ? { ...entry, ...fixtureBlob(fileBodies[entry.path]) } : entry),
       });
     }
     if (url.hostname === "api.github.com" && url.pathname.endsWith("/branches/main")) {
