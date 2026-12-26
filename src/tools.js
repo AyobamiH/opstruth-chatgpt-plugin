@@ -367,7 +367,12 @@ export async function callTool(name, args = {}, env = {}, ctx = {}, options = {}
     });
     const scopeStatement = graph.nodes.find((node) => node.type === "finding" && node.attributes?.kind === "assessment_scope")?.attributes?.statement
       || "Release readiness remains unproven.";
-    return textResult(graph, `OpsTruth evidence snapshot: ${graph.summary.verdict}. ${scopeStatement} ${graph.nodes.length} node(s), ${graph.edges.length} edge(s), no state changed.`);
+    const followUp = !graph.subject.repositoryId || !graph.subject.commitSha
+      ? "Incomplete GitHub identity. Keep your last trusted snapshot and retry when GitHub metadata is available."
+      : graph.proof?.signatureBase64
+        ? "Save this complete signed JSON. After the next change, collect a fresh snapshot with the same scope and compare both using an independently trusted signer."
+        : "Signing unavailable. Keep your previous signed snapshot.";
+    return textResult(graph, `OpsTruth evidence snapshot: ${graph.summary.verdict}. ${scopeStatement} ${graph.nodes.length} node(s), ${graph.edges.length} edge(s), no state changed. ${followUp}`);
   }
   if (name === "opstruth_compare_snapshots") {
     const delta = await compareEvidenceGraphs(args.before, args.after, {

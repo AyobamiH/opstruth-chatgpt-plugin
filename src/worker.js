@@ -50,7 +50,9 @@ async function handleRpc(payload, request, env, ctx, options = {}) {
       return response;
     } catch (error) {
       recordToolEvent(env, ctx, request, { tool: params.name, outcome: "error", status: 200, latencyMs: Date.now() - started, errorCategory: classifyToolError(error) });
-      const nextSafeStep = params.name === "opstruth_inspect_repository" || params.name === "opstruth_audit_repository"
+      const nextSafeStep = params.name === "opstruth_compare_snapshots" && error?.message === "evidence_graph_subject_incompatible"
+        ? "Check both repository IDs. If GitHub metadata is missing, keep the trusted baseline and retry the incomplete observation. Never compare different repository IDs."
+        : params.name === "opstruth_inspect_repository" || params.name === "opstruth_audit_repository"
         ? "Check the public GitHub root (owner/name). Remove any branch, file or PR path. Never send credentials. If rate limited, wait for GitHub to reset the limit."
         : null;
       return rpcResult(id, {
