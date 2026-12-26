@@ -47,7 +47,12 @@ historical event. Both the sidecar and handoff are revalidated after those reads
 immediately before signing; expiry in flight requires a fresh recovery cycle.
 Every GET, response body and asset redirect chain shares a
 12-second request deadline, in addition to existing byte and redirect limits.
-The provenance manifest's 31-day age policy remains enforced. An outage returns
+The provenance manifest's 31-day issuance limit applies at the original publication
+for private recovery only. The signed receipt and fresh sidecar must agree
+with the independently read GitHub publication instant, including milliseconds.
+A manifest issued over 31 days before that instant or more than 60 seconds
+after it fails verification. Ordinary verification retains its read-time check.
+An outage returns
 unsigned `UNPROVEN`; changed bytes or expired provenance return unsigned
 `CONTRADICTED`; invalid recovery authority returns bounded `BLOCKED` reason
 codes. Only successful independent observations produce a signed `VERIFIED`

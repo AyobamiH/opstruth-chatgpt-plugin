@@ -112,4 +112,15 @@ PR #44 retains the read-only recovery verifier from 40ebd2c and incorporates the
 
 The deployed release verifier reported source 61395a6 with verification disabled and no independent signer configured. Cloudflare reported version 5ee31897-a4b8-44dc-8759-128402561a73 at 100%. Recovery must reconcile the original publication of release 416342082 without repeating it. The independent decision and DoneState settlement remain outstanding.
 
-The verifier development lock now pins undici 7.30.1, ws 8.23.0 and semver 7.8.6. A clean installation reduced npm audit findings from five to zero. The service passed all 20 tests and a disabled Wrangler dry run. The root checks passed 194 tests and 14 policy tests on WEB. These checks do not establish a hosted CI pass.
+The verifier development lock now pins undici 7.30.1, ws 8.23.0 and semver 7.8.6. A clean installation reduced npm audit findings from five to zero. The service passed all 20 tests and a disabled Wrangler dry run. The root checks passed 194 tests and 14 policy tests on WEB. Cloudflare Pages app 85455 subsequently passed all three jobs for 0466c5f
+in [the exact-source receipt](https://47431c54.proof-state-ci-opstruth.pages.dev/receipt.json).
+That evidence predates the historical provenance correction.
+
+The private recovery path refused a valid 70-day-old fixture because it checked the
+original provenance issuance against the current observation. Recovery now requires
+the independent provider publication time to match the signed receipt and fresh
+sidecar. The 31-day limit applies at publication in this path only. The public path
+retains the ordinary freshness rules. A new hosted check, deployment and signed
+decision on the original release are still required.
+
+At 2026-12-26T00:43:12.399Z the read-only kit downloaded the original 240-byte package and 729-byte provenance from GitHub release 416342082. Both digests and the pinned provenance signature matched the subject recorded in DoneState c316fcd. The independent GitHub publication time matched the archived 2026-10-18T11:43:37.000Z instant. This byte-level check issued no attestation. All 21 verifier tests passed, including 70-day binding-only recovery in workerd and rejection of changed publication times, expired signatures and stale reads.

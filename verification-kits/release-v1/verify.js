@@ -60,7 +60,7 @@ function decodeSignature(value) {
   demand(result.length === 64 && btoa(String.fromCharCode(...result)) === value, "provenance_signature_canonical");
   return result;
 }
-async function checkProvenance(value, subject, packageSha, trustedFingerprints, observedAt) {
+async function checkProvenance(value, subject, packageSha, trustedFingerprints, referenceAt) {
   exact(value, ["schema", "subjectDigest", "packageSha256", "issuer", "issuedAt", "signature"], "provenance");
   exact(value.signature, ["algorithm", "publicKeyPem", "signerFingerprint", "signatureBase64"], "provenance_signature");
   // Exclude the provenance asset ID and digest from its own signed manifest binding.
@@ -73,7 +73,7 @@ async function checkProvenance(value, subject, packageSha, trustedFingerprints, 
     /^[a-zA-Z0-9._:-]{3,128}$/.test(value.issuer), "provenance_binding");
   const t = Date.parse(value.issuedAt);
   demand(typeof value.issuedAt === "string" && Number.isFinite(t) &&
-    t <= observedAt + 60_000 && t >= observedAt - 31 * 24 * 3600_000, "provenance_time");
+    t <= referenceAt + 60_000 && t >= referenceAt - 31 * 24 * 3600_000, "provenance_time");
   demand(value.signature.algorithm === "Ed25519", "provenance_algorithm");
   const der = derFromPem(value.signature.publicKeyPem);
   const fingerprint = "sha256:" + await sha256(der);
@@ -93,7 +93,7 @@ async function checkProvenance(value, subject, packageSha, trustedFingerprints, 
  * VERIFIED here means exact observed bytes, not DoneState terminal VERIFIED.
  */
 export async function verifyReleaseV1Bytes({ subject, reader, trustedProvenanceFingerprints,
-  now = Date.now(), maxAgeMs = MAX_AGE_MS }) {
+  now = Date.now(), maxAgeMs = MAX_AGE_MS, recoveryPublishedAt }) {
   const started = performance.now();
   const observedTime = () => now + Math.max(0, Math.floor(performance.now() - started));
   const result = (verdict, reasonCode, evidence = {}) => ({
@@ -138,6 +138,15 @@ export async function verifyReleaseV1Bytes({ subject, reader, trustedProvenanceF
       metadataObservedAt <= finishedAt + 60_000 && metadataObservedAt >= finishedAt - maxAgeMs &&
       finishedAt - now <= maxAgeMs, "release_observation_stale");
     demand(publishedAt <= metadataObservedAt + 60_000, "publication_time_invalid");
+    // The private recovery binding supplies the original signed receipt time.
+    // GitHub returns whole seconds. Compare instants without rounding or tolerance.
+    const recovering = recoveryPublishedAt !== undefined;
+    if (recovering) {
+      const original = new Date(publishedAt).toISOString();
+      demand(recoveryPublishedAt === original &&
+        (metadata.publishedAt === original || metadata.publishedAt === original.replace(".000Z", "Z")),
+        "publication_time_mismatch");
+    }
     const actualPackageSha = await sha256(packageBytes);
     const actualProvenanceSha = await sha256(provenanceBytes);
     demand("sha256:" + actualPackageSha === subject.packageDigest &&
@@ -146,7 +155,7 @@ export async function verifyReleaseV1Bytes({ subject, reader, trustedProvenanceF
     demand(decoded.length <= MAX_PROVENANCE_BYTES && !decoded.includes("\0"), "provenance_encoding");
     const manifest = JSON.parse(decoded);
     const fingerprint = await checkProvenance(manifest, subject, actualPackageSha,
-      trustedProvenanceFingerprints, finishedAt);
+      trustedProvenanceFingerprints, recovering ? publishedAt : finishedAt);
     return result("VERIFIED", "exact_release_bytes_and_signed_provenance_match", {
       subjectDigest, packageSha256: actualPackageSha, provenanceSha256: actualProvenanceSha,
       provenanceSignerFingerprint: fingerprint, releaseId: subject.releaseId,

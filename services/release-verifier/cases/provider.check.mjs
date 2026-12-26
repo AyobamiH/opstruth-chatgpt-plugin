@@ -6,7 +6,7 @@ import { stableJson, sha256 } from "../../../src/utils.js";
 import { evaluate, evaluateRecovery, checkReceipt, validateClaims, handle } from "../src/worker.mjs";
 import { validateReleaseReceipt, validateRunHandoff, HANDOFF_DOMAIN, READBACK_DOMAIN } from "../src/trust.mjs";
 import { PublicReleaseReader } from "../src/github-reader.mjs";
-import { RELEASE_PROVENANCE_DOMAIN } from "../../../verification-kits/release-v1/verify.js";
+import { RELEASE_PROVENANCE_DOMAIN, verifyReleaseV1Bytes } from "../../../verification-kits/release-v1/verify.js";
 
 import { hash, ap, approval, op, provenance, handoffSigner, target, stamp, githubRunId,
   fixture, recoveryFixture } from "./fixtures.mjs";
@@ -160,6 +160,32 @@ test("binding-only recovery verifies a days-old receipt using fresh linked evide
     /receipt_timeline_invalid/,"public freshness policy remains unchanged");
 });
 
+test("70-day evidence needs signed recovery and an independent matching publication",async()=>{
+  const day=86400000, age=70*day;
+  const published=stamp-age-12000;
+  const f=await recoveryFixture(age,published-8700000);
+  const metadata=await f.reader.observe();
+  const result=await recoverFixture(f);
+  assert.equal(result.state,"VERIFIED");
+  assert.equal(result.signed,true);
+  const ordinary=await verifyReleaseV1Bytes({subject:f.subject,reader:f.reader,
+    trustedProvenanceFingerprints:[provenance.fingerprint],now:stamp});
+  assert.equal(ordinary.reasonCode,"provenance_time");
+  for(const delta of [1,-1000]){
+    f.reader.observe=async()=>({...metadata,publishedAt:new Date(published+delta).toISOString()});
+    const changed=await recoverFixture(f);
+    assert.equal(changed.signed,false);
+    assert.equal(changed.reasonCode,"publication_time_mismatch");
+  }
+  f.reader.observe=async()=>({...metadata,observedAt:new Date(stamp-16*60000).toISOString()});
+  assert.equal((await recoverFixture(f)).reasonCode,"release_observation_stale");
+  for(const issued of [published-31*day-1,published+60001]){
+    const invalid=await recoverFixture(await recoveryFixture(age,issued));
+    assert.equal(invalid.signed,false);
+    assert.equal(invalid.reasonCode,"provenance_time");
+  }
+});
+
 test("recovery rejects forged, stale, drifted and foreign sidecars before any external read",async()=>{
   const mutations=[
     {readOnly:false},{runId:randomUUID()},{transactionId:randomUUID()},{githubRunId:"99"},
@@ -247,7 +273,8 @@ test("outage, changed bytes and the existing provenance age limit cannot create 
   const g=await recoveryFixture();g.reader.downloadAsset=async()=>new Uint8Array([1,2,3]);
   const changed=await recoverFixture(g);
   assert.equal(changed.state,"CONTRADICTED");assert.equal(changed.signed,false);
-  const h=await recoveryFixture(32*24*3600_000);
+  // The signed manifest was already 32 days old at the original publication.
+  const h=await recoveryFixture(32*24*3600_000,stamp-64*24*3600_000-12000);
   const expired=await recoverFixture(h);
   assert.equal(expired.state,"CONTRADICTED");assert.equal(expired.reasonCode,"provenance_time");
   assert.equal(expired.signed,false);

@@ -112,6 +112,8 @@ async function evaluateBound(body,env,now,readerFactory,githubRunId,{recovery=fa
   validateRunHandoff(body.handoff,handoffBinding,env,now);
   const reader=readerFactory(subject);
   const observation=await verifyReleaseV1Bytes({subject,reader,
+    // Only the binding-only path has verified both the receipt and its fresh sidecar.
+    recoveryPublishedAt:recovery ? body.receipt.payload.after.publishedAt : undefined,
     trustedProvenanceFingerprints:[env.TRUSTED_PROVENANCE_SIGNER_FINGERPRINT],now});
   // No production-signed false positive. Missing/contradicted observations
   // return status only; runtime can only accept a genuinely signed VERIFIED.

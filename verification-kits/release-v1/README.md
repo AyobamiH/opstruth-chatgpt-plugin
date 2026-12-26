@@ -16,7 +16,11 @@ age and the elapsed byte-read operation must fit the configured freshness bound
 (at most 15 minutes). Publication may be older; a publication timestamp after
 the observation's permitted clock tolerance is invalid. The kit issues its
 output timestamp after the reads. Signed provenance retains its existing
-31-day issuance limit. These are separate clocks; recovery must not rewrite
+31-day issuance limit relative to the current read for ordinary verification.
+Only the private recovery verifier supplies `recoveryPublishedAt` after validating
+the signed receipt, sidecar and handoff. The independently observed GitHub
+publication must match that instant exactly. The 31-day issuance window and
+60-second clock tolerance then apply at publication. Recovery must not rewrite
 publication or provenance timestamps to make evidence appear fresh.
 
 Every output has `independentAttestationIssued:false`. `VERIFIED` from this kit means **byte and pinned-provenance observation only**. It does not mean production OpsTruth has independently signed a DoneState verification decision. A missing fetch, limit breach or unconfigured trust returns `UNPROVEN`; wrong bytes, wrong tag/repository, stale observation or invalid provenance returns `CONTRADICTED`. Fixed subject-drift errors from the bounded public reader are contradictions, not retryable provider outages. A valid AgentProof receipt is not accepted as proof that the released bytes match.

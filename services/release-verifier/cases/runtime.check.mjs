@@ -6,7 +6,7 @@ import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { recoveryFixture } from "./fixtures.mjs";
 
 test("actual Workers RPC verifies old evidence through a named binding while public recovery stays absent",async()=>{
-  const f=await recoveryFixture(),requests=[];
+  const f=await recoveryFixture(70*86400000),requests=[];
   const bundled=await build({entryPoints:[fileURLToPath(new URL("../src/entrypoint.mjs",import.meta.url))],
     bundle:true,write:false,format:"esm",platform:"neutral",target:"es2022",
     conditions:["workerd","worker","browser"],external:["cloudflare:workers","node:*"]});
