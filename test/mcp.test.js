@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { generateKeyPairSync } from "node:crypto";
 import worker, { handleRpc } from "../src/worker.js";
-import { installGithubFetchMock } from "./fixtures.js";
+import { installGithubFetchMock, installRateLimitedGithubFetchMock } from "./fixtures.js";
 import { protocolChain } from "./protocol-fixtures.js";
 
 test("MCP initialization advertises tools and resources", async () => {
@@ -246,6 +246,24 @@ test("MCP creates and compares caller-held signed evidence snapshots", async () 
     assert.ok(graph.nodes.find((node) => node.attributes?.kind === "assessment_scope")?.attributes.notAssessed.includes("release_readiness"));
     assert.equal(graph.proof.signerFingerprint.startsWith("sha256:"), true);
     assert.match(snapshotResponse.result.content[0].text, /release readiness remains unproven/i);
+
+    assert.match(snapshotResponse.result.content[0].text, /Save this complete signed JSON/);
+    const restoreLimit = installRateLimitedGithubFetchMock();
+    try {
+      const partial = await handleRpc({
+        jsonrpc: "2.0", id: 83, method: "tools/call",
+        params: { name: "opstruth_snapshot_evidence", arguments: { repository_url: "Example/project" } },
+      }, request, env, {});
+      assert.match(partial.result.content[0].text, /Keep your last trusted snapshot/);
+      const blocked = await handleRpc({
+        jsonrpc: "2.0", id: 84, method: "tools/call",
+        params: { name: "opstruth_compare_snapshots", arguments: { before: graph, after: partial.result.structuredContent } },
+      }, request, env, {});
+      assert.equal(blocked.result.isError, true);
+      assert.match(blocked.result.structuredContent.nextSafeStep, /Never compare different repository IDs/);
+    } finally {
+      restoreLimit();
+    }
 
     const deltaResponse = await handleRpc({
       jsonrpc: "2.0", id: 82, method: "tools/call",

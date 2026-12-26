@@ -6,6 +6,14 @@ The public release accepts public GitHub repository URLs and explicitly supplied
 
 Usage analytics are privacy-safe and aggregate-only. The Worker records bounded tool, outcome, verdict, count, source-presence, signing, latency, version and coarse client-family fields. Optional feedback records only a controlled reason code and surface. It never records prompts, repository names, URLs, IPs, graph contents, receipts, free text or user identifiers. See `docs/release-readiness.md` for owner-only queries and the limitations of estimating ChatGPT usage.
 
+## Check again after a change
+
+From this checkout with Node 24, run `node scripts/recheck.mjs OWNER/REPO` for a public GitHub repository. Run the same command after a merge. The first run stores a signed snapshot. Later runs report the previous and current commits, changed evidence, new contradictions and outstanding proof gaps. A clean comparison alone cannot establish a production release.
+
+The command sends only the repository name to the public OpsTruth MCP endpoint with DNT enabled. It verifies signatures locally against the pinned service identity. Keep the private history directory under your home folder (`.opstruth-history`) or supply a directory as the second argument. Each observation has its own file. Back up the folder to move between machines. Keep earlier files when GitHub is rate limited or a signature check fails. Retry after service recovery. Verify a changed signing key independently before trusting it.
+
+In ChatGPT or Codex, ask OpsTruth for a signed evidence snapshot and save its full JSON. On return, supply the saved snapshot and ask for a fresh comparison of the same repository and deployment scope with an independently trusted signer fingerprint. If using the command's saved file, supply its `snapshot` field.
+
 ## Architecture
 
 - `skills/` teaches ChatGPT and Codex when and how to use the tools.
