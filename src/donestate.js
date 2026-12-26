@@ -1,5 +1,5 @@
 import { canonicalJson } from "./canonical.js";
-import { loadCommitVerificationEvidence } from "./github.js";
+import { isCustomerPull, loadCustomerPullEvidence, loadCommitVerificationEvidence } from "./github.js";
 import { pemBytes, sha256, signingMetadata } from "./utils.js";
 
 export const DONESTATE_VERIFICATION_CONTRACT_VERSION = "donestate.verification-contract.v2";
@@ -257,12 +257,14 @@ export async function verifyDoneStateHandoff(handoff, env = {}, ctx = {}, option
   const contentPaths = handoff.verificationRequirements
     .filter((requirement) => ["file_contains", "json_equals"].includes(requirement.kind))
     .map((requirement) => requirement.path);
-  const evidence = await loadCommitVerificationEvidence({
-    repository: handoff.subject.repository,
-    baseSha: handoff.subject.baseHeadSha,
-    headSha: handoff.subject.headSha,
-    paths: contentPaths,
-  }, env, ctx, { privateRepository: options.privateRepository === true });
+  const evidence = options.privateRepository !== true && isCustomerPull(handoff, env)
+    ? await loadCustomerPullEvidence(handoff, ctx)
+    : await loadCommitVerificationEvidence({
+      repository: handoff.subject.repository,
+      baseSha: handoff.subject.baseHeadSha,
+      headSha: handoff.subject.headSha,
+      paths: contentPaths,
+    }, env, ctx, { privateRepository: options.privateRepository === true });
   const subjectErrors = [];
   if (!evidence.subject.commitAvailable) subjectErrors.push("exact_commit_unavailable");
   else if (evidence.subject.observedHeadSha !== handoff.subject.headSha) subjectErrors.push("exact_commit_mismatch");
@@ -275,6 +277,7 @@ export async function verifyDoneStateHandoff(handoff, env = {}, ctx = {}, option
   const decision = contradicted ? "failed" : verified ? "verified" : "uncertain";
   const evidenceRefs = [...new Set([
     evidence.subject.commitUrl,
+    evidence.subject.pullRequestUrl,
     evidence.compare.htmlUrl,
     ...requirements.flatMap((item) => item.evidenceRefs),
   ].filter((item) => typeof item === "string" && item.startsWith("https://")))].sort();

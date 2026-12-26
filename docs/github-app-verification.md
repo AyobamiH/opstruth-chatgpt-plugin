@@ -1,12 +1,20 @@
 # GitHub App verification read lane
 
-Status: implementation candidate for issue #11; not deployment evidence
+Status: authority boundaries and release checks. Confirm deployment against the running commit.
 
 ## Boundary
 
-The GitHub App lane exists only for `opstruth_attest_donestate_handoff` exact-commit evidence against the reviewed public repository `AyobamiH/donestate`. General repository inspection and audit tools remain anonymous and public-only. The lane does not support private repositories, arbitrary caller-selected repositories, repository writes, Actions reads, pull-request reads, deployments, webhooks, administration, secrets, or workflow permissions.
+The public GitHub App lane for `opstruth_attest_donestate_handoff` pins `AyobamiH/donestate` and the isolated `AyobamiH/donestate-review-fixture` reviewer repository by name and numeric ID. General repository inspection and audit tools remain anonymous and public-only. The lane does not support private repositories, arbitrary caller-selected repositories, repository writes, Actions reads, pull-request reads, deployments, webhooks, administration, secrets, or workflow permissions.
 
 The selected repository is committed as the non-secret `OPSTRUTH_GITHUB_APP_ALLOWED_REPOSITORY` and `OPSTRUTH_GITHUB_APP_ALLOWED_REPOSITORY_ID` Worker variables. The caller cannot supply or override either value through MCP. A name mismatch fails before OpsTruth signs an App JWT or mints an installation token. The broker and metadata read must also match immutable GitHub repository ID `1348643925`, so delete-and-recreate name reuse cannot silently change the verification subject.
+
+## Personal public pull requests
+
+The separate customer path checks one open pull request using fresh, anonymous GET requests to api.github.com. It never sends an App token, follows redirects, executes repository code or reads private repositories. The original pinned subjects and the authenticated private route never fall back to anonymous verification.
+
+The sealed v2 contract must identify a same-repository `donestate/{runId}` branch with a single commit directly on the pinned base. The PR author must match the personal repository owner by login and numeric ID. A fork may verify its own PR, never an upstream PR. GitHub must report exactly one modified JSON file under data, examples, fixtures or locales. OpsTruth checks the file bytes against the commit blob, the expected top-level JSON scalar, the surrounding values at the base and head and the single allowed path. This does not certify a CI run, customer adoption or an entire repository.
+
+A mismatched revision, private or organisation repository, unsuitable request, GitHub rate limit or unavailable evidence prevents a successful attestation. Recheck the sealed handoff after a transient provider failure. Never re-run the coding objective just to repeat verification.
 
 ## Endpoint-derived permissions
 

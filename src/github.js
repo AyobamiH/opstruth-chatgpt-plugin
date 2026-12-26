@@ -74,7 +74,7 @@ function githubHeaders() {
 
 async function githubApi(path, ctx, env = {}, options = {}) {
   const headers = githubHeaders();
-  const request = new Request(`https://api.github.com${path}`, { headers });
+  const request = new Request(`https://api.github.com${path}`, { headers, redirect: options.redirect ?? "follow" });
   const response = options.fresh ? await fetch(request) : await cachedFetch(request, ctx);
   if (!response.ok) {
     if (response.status === 404) throw Object.assign(new Error("Repository was not found or is not public"), { code: "REPOSITORY_UNAVAILABLE" });
@@ -756,6 +756,86 @@ async function fetchVerificationFile(client, repository, headSha, entry) {
     { allowNotFound: true },
   );
   return decodeContentsFile(payload, entry);
+}
+
+// The brokered App path below stays closed to unselected repositories. This
+// separate public PR observation uses no App credentials, cache or redirects.
+export function isCustomerPull(handoff, env) {
+  const { subject } = handoff;
+  const pinned = [env.OPSTRUTH_GITHUB_APP_ALLOWED_REPOSITORY, env.OPSTRUTH_GITHUB_APP_REVIEW_REPOSITORY,
+    "AyobamiH/donestate", "AyobamiH/donestate-review-fixture"];
+  return subject.publication === "pull_request" && subject.branchName === `donestate/${handoff.runId}`
+    && !pinned.some((name) => name?.toLowerCase() === subject.repository.toLowerCase());
+}
+
+export async function loadCustomerPullEvidence(handoff, ctx) {
+  const { subject, verificationRequirements } = handoff;
+  const { repository, baseRef, baseHeadSha, branchName, headSha, pullRequestNumber, pullRequestUrl } = subject;
+  const { owner, fullName, htmlUrl } = parseRepository(repository);
+  const value = verificationRequirements.find((item) => item.kind === "json_equals");
+  const boundary = verificationRequirements.find((item) => item.kind === "changed_files");
+  const path = value?.path;
+  if (fullName !== repository || !Number.isSafeInteger(pullRequestNumber) || pullRequestNumber < 1
+    || pullRequestUrl !== `${htmlUrl}/pull/${pullRequestNumber}` || baseHeadSha === headSha
+    || verificationRequirements.length !== 2 || !path || path.length > 180
+    || !/^\/[A-Za-z0-9_-]{1,64}$/.test(value.pointer) || /^\/(?:__proto__|constructor|prototype)$/.test(value.pointer)
+    || !(typeof value.expected === "string" || typeof value.expected === "boolean" || Number.isSafeInteger(value.expected))
+    || JSON.stringify(value.expected).length > 256
+    || !/^(?:data|examples|fixtures|locales)\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]+\.json$/.test(path)
+    || /\/(?:package|package-lock|tsconfig|composer|credentials|secrets)\.json$/i.test(path)
+    || unsafeToRead(path) || boundary?.max !== 1 || boundary.allowedPaths.length !== 1 || boundary.allowedPaths[0] !== path) {
+    throw new Error("donestate_public_pull_scope_invalid");
+  }
+  const read = (suffix) => githubApi(`/repos/${fullName}/${suffix}`, ctx, {}, { fresh: true, redirect: "manual" });
+  const pr = await read(`pulls/${pullRequestNumber}`);
+  const repo = pr?.base?.repo;
+  const samePublicRepository = (candidate) => candidate?.full_name === fullName && candidate.id === repo.id
+    && candidate.private === false && candidate.visibility === "public"
+    && candidate.owner?.type === "User" && candidate.owner.login === owner && candidate.owner.id === repo.owner.id;
+  if (!Number.isSafeInteger(repo?.id) || repo.id < 1 || !Number.isSafeInteger(repo.owner?.id) || repo.owner.id < 1
+    || !samePublicRepository(repo) || !samePublicRepository(pr.head?.repo)
+    || pr.user?.type !== "User" || pr.user.id !== repo.owner.id || pr.user.login !== owner
+    || pr.number !== pullRequestNumber || pr.html_url !== pullRequestUrl || pr.state !== "open" || pr.merged !== false
+    || repo.default_branch !== baseRef || pr.base.sha !== baseHeadSha || pr.base.ref !== baseRef || pr.head.sha !== headSha || pr.head.ref !== branchName
+    || pr.commits !== 1 || pr.changed_files !== 1) throw invalidGithubEvidence();
+
+  // With exactly one parent equal to the sealed base, the commit's file list
+  // is the complete base-to-head delta. Reject renames, additions and deletions.
+  const commit = await read(`commits/${headSha}`);
+  const change = commit?.files?.[0];
+  if (commit?.sha !== headSha || commit.html_url !== `${htmlUrl}/commit/${headSha}`
+    || commit.parents?.length !== 1 || commit.parents[0]?.sha !== baseHeadSha
+    || commit.files?.length !== 1 || change?.filename !== path || change.status !== "modified"
+    || !/^[a-f0-9]{40}$/.test(change.sha)) throw invalidGithubEvidence();
+  async function documentAt(sha, expectedBlob) {
+    const payload = await read(`contents/${path}?ref=${sha}`);
+    if (!Number.isSafeInteger(payload?.size) || payload.size < 1 || payload.size > 65536
+      || payload.submodule_git_url || payload.target) throw invalidGithubEvidence();
+    const file = await decodeContentsFile(payload, { path, sha: expectedBlob ?? payload.sha, size: payload.size });
+    const document = JSON.parse(file.text);
+    if (!document || Array.isArray(document) || typeof document !== "object"
+      || !Object.hasOwn(document, value.pointer.slice(1))) throw invalidGithubEvidence();
+    // Only accept a lossless round trip, including duplicate-key rejection.
+    const ending = file.text.endsWith("\n") ? "\n" : "";
+    const indent = [0, 2, 4, "\t"].find((space) => JSON.stringify(document, null, space) + ending === file.text);
+    if (indent === undefined || file.text.includes("\uFFFD")) throw invalidGithubEvidence();
+    return { file, document, indent, ending };
+  }
+  const { file, document: after } = await documentAt(headSha, change.sha);
+  const { document: before, indent, ending } = await documentAt(baseHeadSha);
+  const key = value.pointer.slice(1);
+  if (typeof before[key] !== typeof value.expected || typeof after[key] !== typeof before[key]
+    || before[key] === after[key]) throw invalidGithubEvidence();
+  before[key] = after[key];
+  if (JSON.stringify(before, null, indent) + ending !== file.text) throw invalidGithubEvidence();
+  return {
+    repository: { fullName, providerRepositoryId: repo.id },
+    subject: { commitAvailable: true, observedHeadSha: commit.sha, commitUrl: commit.html_url, pullRequestUrl },
+    tree: { available: true, complete: false, paths: [path] },
+    files: [file],
+    compare: { available: true, complete: true, status: "ahead", behindBy: 0, files: [{ path }],
+      htmlUrl: `${htmlUrl}/compare/${baseHeadSha}...${headSha}` },
+  };
 }
 
 export async function loadCommitVerificationEvidence({ repository: input, baseSha, headSha, paths: requestedPaths = [] }, env = {}, ctx = {}, options = {}) {

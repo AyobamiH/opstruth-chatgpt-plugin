@@ -272,3 +272,119 @@ test("portable DoneState v2 vector preserves cross-product digests and signature
   );
   assert.equal(await signatureValid(vector.attestation), true);
 });
+
+// Anonymous public observations are limited to a live PR in the owner's
+// personal repository. No installation token, source mutation or cache.
+const customer = "SampleOwner/invoices";
+const site = "https://github.com/" + customer;
+const invoice = "fixtures/invoice.json";
+const runBranch = "donestate/11111111-1111-4111-8111-111111111111";
+
+function publicHandoff(path = invoice, subjectChanges = {}) {
+  return handoff({
+    repositoryRoot: site + "/tree/" + HEAD,
+    subject: {
+      repository: customer, baseRef: "main", baseHeadSha: BASE, headSha: HEAD,
+      branchName: runBranch, publication: "pull_request", pullRequestNumber: 7,
+      pullRequestUrl: site + "/pull/7", ...subjectChanges,
+    },
+    acceptanceCriteria: ["Invoice total is 55.", "Only one allowed file changed."],
+    verificationRequirements: [
+      { id: "amount", criterionIndex: 0, kind: "json_equals", path, pointer: "/total", expected: 55 },
+      { id: "boundary", criterionIndex: 1, kind: "changed_files", allowedPaths: [path], max: 1 },
+    ],
+  });
+}
+
+function customerMock(t, mutate = () => {}, text = '{"total":55}') {
+  const owner = { type: "User", id: 22, login: "SampleOwner" };
+  const repo = { full_name: customer, default_branch: "main", owner, id: 234, private: false, visibility: "public" };
+  const pr = {
+    base: { repo, sha: BASE, ref: "main" },
+    head: { repo: structuredClone(repo), sha: HEAD, ref: runBranch },
+    number: 7, html_url: site + "/pull/7", state: "open", merged: false, user: { ...owner },
+    commits: 1, changed_files: 1,
+  };
+  const blob = fixtureBlob(text);
+  const commit = {
+    sha: HEAD, html_url: site + "/commit/" + HEAD, parents: [{ sha: BASE }],
+    files: [{ filename: invoice, status: "modified", sha: blob.sha }],
+  };
+  const payload = { type: "file", path: invoice, encoding: "base64", ...blob, content: Buffer.from(text).toString("base64") };
+  mutate(pr, commit, payload);
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (request) => {
+    assert.equal(request.method, "GET");
+    assert.equal(request.headers.has("authorization"), false);
+    assert.equal(request.redirect, "manual");
+    calls.push(request.url);
+    const root = "https://api.github.com/repos/" + customer;
+    if (request.url === root + "/pulls/7") return Response.json(pr);
+    if (request.url === root + "/commits/" + HEAD) return Response.json(commit);
+    if (request.url === root + "/contents/" + invoice + "?ref=" + HEAD) return Response.json(payload);
+    if (request.url === root + "/contents/" + invoice + "?ref=" + BASE) {
+      const body = '{"total":50}';
+      return Response.json({ type: "file", path: invoice, encoding: "base64", ...fixtureBlob(body), content: Buffer.from(body).toString("base64") });
+    }
+    assert.fail("unexpected request");
+  });
+  return calls;
+}
+
+test("personal fork receives a signed v2 decision for its own PR with four fresh anonymous reads", async (t) => {
+  const calls = customerMock(t);
+  const result = await verifyDoneStateHandoff(await publicHandoff(), testSigningEnv());
+  assert.equal(result.report.decision, "verified");
+  assert.equal(result.report.subject.providerRepositoryId, 234);
+  assert.ok(result.report.evidenceRefs.includes(site + "/pull/7"));
+  assert.equal(await signatureValid(result.attestation), true);
+  assert.equal(calls.length, 4);
+});
+
+test("anonymous verification contradicts incorrect JSON", async (t) => {
+  customerMock(t, undefined, '{"total":51}');
+  const result = await verifyDoneStateHandoff(await publicHandoff(), testSigningEnv());
+  assert.equal(result.report.decision, "failed");
+});
+
+test("public reading does not replace private or pinned App access, or follow a foreign PR URL", async (t) => {
+  const calls = customerMock(t);
+  const h = await publicHandoff();
+  await assert.rejects(verifyDoneStateHandoff(h, testSigningEnv(), {}, { privateRepository: true }));
+  await assert.rejects(verifyDoneStateHandoff(h, { ...testSigningEnv(), OPSTRUTH_GITHUB_APP_ALLOWED_REPOSITORY: customer }));
+  await assert.rejects(verifyDoneStateHandoff(h, { ...testSigningEnv(), OPSTRUTH_GITHUB_APP_REVIEW_REPOSITORY: customer }));
+  await assert.rejects(verifyDoneStateHandoff(await publicHandoff(invoice, { pullRequestUrl: "https://github.com/upstream/source/pull/7" }), testSigningEnv()));
+  for (const path of ["credentials.json", "data/secrets.json", ".github/workflows/deploy.json"]) {
+    await assert.rejects(verifyDoneStateHandoff(await publicHandoff(path), testSigningEnv()));
+  }
+  assert.equal(calls.length, 0);
+});
+
+for (const [reason, mutate] of [
+  ["upstream PR", (pr) => { pr.base.repo.full_name = "upstream/invoices"; }],
+  ["cross-repository head", (pr) => { pr.head.repo.id++; }],
+  ["forked author", (pr) => { pr.user.id++; }],
+  ["organisation", (pr) => { pr.base.repo.owner.type = "Organization"; }],
+  ["non-public repository", (pr) => { pr.base.repo.private = true; }],
+  ["stale PR", (pr) => { pr.head.sha = BASE; }],
+  ["wrong base", (pr) => { pr.base.sha = HEAD; }],
+  ["unrelated parent", (_, commit) => { commit.parents[0].sha = TREE; }],
+  ["additional file", (_, commit) => { commit.files.push({ filename: "forbidden" }); }],
+  ["rename", (_, commit) => { commit.files[0].status = "renamed"; }],
+  ["different file bytes", (_, __, payload) => { payload.content = Buffer.from('{"total":50}').toString("base64"); }],
+]) {
+  test("anonymous verification rejects " + reason, async (t) => {
+    customerMock(t, mutate);
+    await assert.rejects(verifyDoneStateHandoff(await publicHandoff(), testSigningEnv()), /response did not match/);
+  });
+}
+
+test("anonymous verification refuses changes outside the approved scalar", async (t) => {
+  customerMock(t, undefined, '{"total":55,"extra":true}');
+  await assert.rejects(verifyDoneStateHandoff(await publicHandoff(), testSigningEnv()), /response did not match/);
+});
+
+test("anonymous verification refuses duplicate keys", async (t) => {
+  customerMock(t, undefined, '{"total":50,"total":55}');
+  await assert.rejects(verifyDoneStateHandoff(await publicHandoff(), testSigningEnv()), /response did not match/);
+});
