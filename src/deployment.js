@@ -70,8 +70,15 @@ async function probeUrl(initialUrl) {
     }
     if (response.status >= 300 && response.status < 400 && response.headers.get("location")) {
       if (count === MAX_REDIRECTS) throw new Error("deployment_probe_redirect_limit");
-      const next = safeDeploymentUrl(new URL(response.headers.get("location"), current).href);
       try { await response.body?.cancel(); } catch { /* body was already closed */ }
+      const target = new URL(response.headers.get("location"), current);
+      const next = safeDeploymentUrl(target.href);
+      // Do not follow a redirect to a different resource or count its status against the requested one.
+      if (next.origin !== current.origin || next.pathname.replace(/\/$/, "") !== current.pathname.replace(/\/$/, "")
+        || target.search) {
+        return { requestedUrl: initialUrl, finalUrl: current.href, method, status: response.status, ok: false,
+          contentType: null, redirects, elapsedMs: Date.now() - started, error: "redirect_target_unverified" };
+      }
       redirects.push(next.href);
       current = next;
       continue;
@@ -106,7 +113,7 @@ export async function probeDeployment(args = {}) {
     try {
       return await probeUrl(target);
     } catch (error) {
-      return { requestedUrl: target, finalUrl: null, method: "HEAD", status: null, ok: false, contentType: null, redirects: [], error: error.message };
+      return { requestedUrl: target, finalUrl: null, method: "HEAD", status: null, ok: false, contentType: null, redirects: [], error: error.name === "AbortError" ? "deployment_probe_timeout" : "deployment_probe_failed" };
     }
   }));
   const passing = probes.filter((probe) => probe.ok);

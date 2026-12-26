@@ -21,21 +21,26 @@ const TEXT_EXTENSIONS = new Set([
 
 export function parseRepository(input) {
   const value = String(input || "").trim();
-  let candidate = value.replace(/\.git$/, "");
+  let candidate = value.replace(/\/+$/, "");
   if (/^https?:\/\//i.test(candidate)) {
     let url;
     try {
       url = new URL(candidate);
     } catch {
-      throw new Error("Repository URL is invalid");
+      throw Object.assign(new Error("Repository URL is invalid"), { code: "REPOSITORY_INPUT_INVALID" });
     }
-    if (url.protocol !== "https:" || url.hostname.toLowerCase() !== "github.com") {
-      throw new Error("Only public GitHub repositories are supported");
+    if (url.protocol !== "https:" || url.host !== "github.com" || url.username || url.password
+      || /\\|\/(?:\.|%2e){1,2}(?:\/|$)/i.test(value.split(/[?#]/)[0])) {
+      throw Object.assign(new Error("Only public GitHub repositories are supported"), { code: "REPOSITORY_INPUT_INVALID" });
     }
-    candidate = url.pathname.split("/").filter(Boolean).slice(0, 2).join("/");
+    candidate = url.pathname.slice(1).replace(/\/+$/, "");
+    if (candidate.split("/").length > 2) {
+      throw Object.assign(new Error("Use the repository root. This check covers the default branch only."), { code: "REPOSITORY_INPUT_INVALID" });
+    }
   }
-  if (!/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}$/.test(candidate) || candidate.includes("..")) {
-    throw new Error("Repository must be owner/name or a public GitHub URL");
+  candidate = candidate.replace(/\.git$/, "");
+  if (!/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}$/.test(candidate) || candidate.includes("..") || candidate.endsWith("/.")) {
+    throw Object.assign(new Error("Repository must be owner/name or a public GitHub URL"), { code: "REPOSITORY_INPUT_INVALID" });
   }
   const [owner, repo] = candidate.split("/");
   return { owner, repo, fullName: `${owner}/${repo}`, htmlUrl: `https://github.com/${owner}/${repo}` };
@@ -72,8 +77,8 @@ async function githubApi(path, ctx, env = {}, options = {}) {
   const request = new Request(`https://api.github.com${path}`, { headers });
   const response = options.fresh ? await fetch(request) : await cachedFetch(request, ctx);
   if (!response.ok) {
-    if (response.status === 404) throw new Error("Repository was not found or is not public");
-    if (response.status === 403 && response.headers.get("x-ratelimit-remaining") === "0") {
+    if (response.status === 404) throw Object.assign(new Error("Repository was not found or is not public"), { code: "REPOSITORY_UNAVAILABLE" });
+    if (response.status === 429 || (response.status === 403 && response.headers.get("x-ratelimit-remaining") === "0")) {
       const error = new Error("GitHub public rate limit reached");
       error.code = "GITHUB_RATE_LIMIT";
       throw error;
@@ -297,7 +302,7 @@ async function loadArchiveSnapshot(repository, ctx) {
     redirect: "manual",
     headers: { "user-agent": `opstruth-chatgpt-plugin/${PLUGIN_VERSION}` },
   }));
-  if (headResponse.status === 404) throw new Error("Repository was not found or is not public");
+  if (headResponse.status === 404) throw Object.assign(new Error("Repository was not found or is not public"), { code: "REPOSITORY_UNAVAILABLE" });
 
   let archiveUrl = `https://codeload.github.com/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.repo)}/tar.gz/HEAD`;
   let headCommitSha = null;
@@ -315,7 +320,7 @@ async function loadArchiveSnapshot(repository, ctx) {
 
   const request = new Request(archiveUrl, { headers: { "user-agent": `opstruth-chatgpt-plugin/${PLUGIN_VERSION}` } });
   const response = await cachedFetch(request, ctx);
-  if (response.status === 404) throw new Error("Repository was not found or is not public");
+  if (response.status === 404) throw Object.assign(new Error("Repository was not found or is not public"), { code: "REPOSITORY_UNAVAILABLE" });
   if (!response.ok) throw new Error(`GitHub archive request failed with status ${response.status}`);
   const contentLength = Number(response.headers.get("content-length") || 0);
   if (contentLength > MAX_ARCHIVE_COMPRESSED_BYTES) throw new Error("GitHub archive exceeded the 64 MiB compressed safety limit");
@@ -329,7 +334,6 @@ async function loadArchiveSnapshot(repository, ctx) {
   const archive = await readBounded(decompressedStream, MAX_ARCHIVE_UNCOMPRESSED_BYTES, "GitHub archive contents");
   const parsed = parseTarArchive(archive);
   if (!parsed.tree.length) throw new Error("GitHub archive did not contain a readable public repository tree");
-  const lowerPaths = new Set(parsed.tree.map((entry) => entry.path.toLowerCase()));
 
   const availableMigrationFiles = parsed.files.filter((file) => isMigrationPath(file.path)).sort((left, right) => left.path.localeCompare(right.path));
   const migrationFiles = [];
@@ -370,7 +374,7 @@ async function loadArchiveSnapshot(repository, ctx) {
       archived: null,
       fork: null,
       pushedAt: null,
-      license: [...lowerPaths].some((path) => /(?:^|\/)licen[cs]e(?:\.|$)/i.test(path)) ? "Detected in tree" : null,
+      license: null,
       metadataSource: "public-archive-fallback",
     },
     tree: parsed.tree,
@@ -391,14 +395,26 @@ async function loadArchiveSnapshot(repository, ctx) {
   };
 }
 
+// Git hashes the byte length and original bytes, before any text decoding.
+async function matchesGitBlob(entry, bytes) {
+  if (entry.size !== bytes.byteLength || !/^[0-9a-f]{40}$/.test(entry.sha)) return false;
+  const header = new TextEncoder().encode(`blob ${bytes.byteLength}\0`);
+  const object = new Uint8Array(header.length + bytes.byteLength);
+  object.set(header);
+  object.set(bytes, header.length);
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-1", object));
+  return Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("") === entry.sha;
+}
+
 async function fetchRawFile(repository, branch, entry) {
   const encodedPath = entry.path.split("/").map(encodeURIComponent).join("/");
   const url = `https://raw.githubusercontent.com/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.repo)}/${encodeURIComponent(branch)}/${encodedPath}`;
   const response = await fetch(new Request(url, { headers: { "user-agent": `opstruth-chatgpt-plugin/${PLUGIN_VERSION}` } }));
   if (!response.ok) return null;
   const bytes = await readBounded(response.body, MAX_FILE_BYTES, "GitHub raw file");
-  const text = decoder.decode(bytes);
-  return { path: entry.path, text, truncated: Number(entry.size || 0) > bytes.byteLength };
+  if (entry.size > bytes.byteLength) return { path: entry.path, text: "", truncated: true };
+  if (!await matchesGitBlob(entry, bytes)) return null;
+  return { path: entry.path, text: decoder.decode(bytes), truncated: false };
 }
 
 async function fetchSelectedFiles(repository, branch, tree) {
@@ -406,11 +422,20 @@ async function fetchSelectedFiles(repository, branch, tree) {
   const files = [];
   let total = 0;
   for (let index = 0; index < selected.length; index += 10) {
-    const batch = await Promise.all(selected.slice(index, index + 10).map((entry) => fetchRawFile(repository, branch, entry)));
-    for (const file of batch.filter(Boolean)) {
-      if (total + file.text.length > MAX_TOTAL_BYTES) return files;
+    // Optional blob failures are coverage gaps. Never substitute a different revision or use partial bytes.
+    const batch = await Promise.allSettled(selected.slice(index, index + 10).map((entry) => fetchRawFile(repository, branch, entry)));
+    for (const item of batch) {
+      if (item.status === "rejected") {
+        // fetch rejects network failures with TypeError. Keep hard safety and parsing errors fatal.
+        if (item.reason instanceof TypeError || ["AbortError", "TimeoutError", "NetworkError"].includes(item.reason?.name)) continue;
+        throw item.reason;
+      }
+      if (!item.value || item.value.truncated) continue;
+      const file = item.value;
+      const bytes = new TextEncoder().encode(file.text).byteLength;
+      if (total + bytes > MAX_TOTAL_BYTES) return files;
       files.push(file);
-      total += file.text.length;
+      total += bytes;
     }
   }
   return files;
@@ -441,8 +466,8 @@ async function fetchMigrationCapability(repository, branch, tree, treeTruncated)
       }
     }));
     for (const item of batch) {
-      if (!item.file) {
-        omissions.push({ path: item.entry.path, reason: item.reason || "unreadable" });
+      if (!item.file || item.file.truncated) {
+        omissions.push({ path: item.entry.path, reason: item.file?.truncated ? "truncated" : item.reason || "unreadable" });
         continue;
       }
       const bytes = new TextEncoder().encode(item.file.text).byteLength;
@@ -471,19 +496,15 @@ function unavailableGithubStatus(defaultBranch, reason) {
   };
 }
 
-async function loadGithubStatus(repository, defaultBranch, ctx, env = {}) {
+async function loadGithubStatus(repository, defaultBranch, branchInfo, ctx, env) {
   const encodedBranch = encodeURIComponent(defaultBranch);
-  const [branchResult, workflowResult] = await Promise.all([
-    optionalGithubApi(`/repos/${repository.owner}/${repository.repo}/branches/${encodedBranch}`, ctx, env),
-    optionalGithubApi(`/repos/${repository.owner}/${repository.repo}/actions/runs?branch=${encodedBranch}&per_page=20&exclude_pull_requests=true`, ctx, env),
+  const headCommitSha = branchInfo.commit.sha;
+  const fresh = (path) => optionalGithubApi(path, ctx, env, { fresh: true });
+  const [workflowResult, checksResult, statusResult] = await Promise.all([
+    fresh(`/repos/${repository.fullName}/actions/runs?branch=${encodedBranch}&head_sha=${headCommitSha}&per_page=20&exclude_pull_requests=true`),
+    fresh(`/repos/${repository.fullName}/commits/${headCommitSha}/check-runs?per_page=100`),
+    fresh(`/repos/${repository.fullName}/commits/${headCommitSha}/status?per_page=100`),
   ]);
-  const headCommitSha = branchResult.value?.commit?.sha || null;
-  const [checksResult, statusResult] = headCommitSha
-    ? await Promise.all([
-      optionalGithubApi(`/repos/${repository.owner}/${repository.repo}/commits/${encodeURIComponent(headCommitSha)}/check-runs?per_page=100`, ctx, env),
-      optionalGithubApi(`/repos/${repository.owner}/${repository.repo}/commits/${encodeURIComponent(headCommitSha)}/status`, ctx, env),
-    ])
-    : [{ available: false, value: null, reason: branchResult.reason || "head_commit_unavailable" }, { available: false, value: null, reason: branchResult.reason || "head_commit_unavailable" }];
 
   const workflowRuns = Array.isArray(workflowResult.value?.workflow_runs)
     ? workflowResult.value.workflow_runs.slice(0, 20).map((run) => ({
@@ -503,6 +524,7 @@ async function loadGithubStatus(repository, defaultBranch, ctx, env = {}) {
     ? checksResult.value.check_runs.slice(0, 100).map((run) => ({
       id: run.id,
       name: run.name || "Unnamed check",
+      headSha: run.head_sha ?? null,
       status: run.status || null,
       conclusion: run.conclusion || null,
       startedAt: run.started_at || null,
@@ -518,47 +540,63 @@ async function loadGithubStatus(repository, defaultBranch, ctx, env = {}) {
       targetUrl: status.target_url || null,
     }))
     : [];
-  const anyAvailable = branchResult.available || workflowResult.available || checksResult.available || statusResult.available;
+  const protectionObserved = typeof branchInfo.protected === "boolean";
   return {
     source: "github-public-api",
-    available: anyAvailable,
-    reason: anyAvailable ? null : branchResult.reason || workflowResult.reason || "github_status_unavailable",
+    available: true,
+    reason: null,
     defaultBranch,
     headCommitSha,
     branchProtection: {
-      available: branchResult.available,
-      protected: branchResult.available ? Boolean(branchResult.value?.protected) : null,
-      reason: branchResult.reason,
+      available: protectionObserved,
+      protected: protectionObserved ? branchInfo.protected : null,
+      reason: protectionObserved ? null : "protection_unknown",
     },
     workflowRuns: {
       available: workflowResult.available,
-      totalObserved: Number(workflowResult.value?.total_count || workflowRuns.length),
+      totalObserved: Number(workflowResult.value?.total_count ?? null),
       latest: workflowRuns,
       reason: workflowResult.reason,
     },
     checkRuns: {
       available: checksResult.available,
-      totalObserved: Number(checksResult.value?.total_count || checkRuns.length),
+      totalObserved: Number(checksResult.value?.total_count ?? null),
       latest: checkRuns,
       reason: checksResult.reason,
     },
     commitStatus: {
       available: statusResult.available,
       state: statusResult.value?.state || null,
+      headSha: statusResult.value?.sha ?? null,
+      totalObserved: Number(statusResult.value?.total_count ?? null),
       contexts,
       reason: statusResult.reason,
     },
   };
 }
 
-export async function loadRepositorySnapshot(input, env = {}, ctx = {}) {
+export async function loadRepositorySnapshot(input, env = {}, ctx = {}, { mapOnly = false } = {}) {
   const repository = parseRepository(input);
   let metadata;
   let treePayload;
+  let branchInfo;
   try {
-    metadata = await githubApi(`/repos/${repository.owner}/${repository.repo}`, ctx, env);
+    metadata = await githubApi(`/repos/${repository.owner}/${repository.repo}`, ctx, env, { fresh: true });
     if (metadata.private) throw new Error("Private repositories require a future authenticated lane");
-    treePayload = await githubApi(`/repos/${repository.owner}/${repository.repo}/git/trees/${encodeURIComponent(metadata.default_branch)}?recursive=1`, ctx, env);
+    if (metadata.full_name?.toLowerCase() !== repository.fullName.toLowerCase() || !metadata.default_branch) {
+      throw new Error("Repository identity changed or the default branch is unavailable");
+    }
+    // Resolve once per call. A cached branch name must never mix code and checks from different commits.
+    branchInfo = await githubApi(`/repos/${repository.fullName}/branches/${encodeURIComponent(metadata.default_branch)}`, ctx, env, { fresh: true });
+    const ref = branchInfo.commit?.sha;
+    if (!/^[0-9a-f]{40}$/i.test(ref) || branchInfo.name !== metadata.default_branch) throw new Error("Unable to verify the default branch commit");
+    // The trees endpoint can echo a commit SHA if a commit was supplied. Request the actual tree ID.
+    const expectedTree = branchInfo.commit.commit?.tree?.sha;
+    if (!/^[0-9a-f]{40}$/i.test(expectedTree)) throw new Error("Unable to resolve the commit tree");
+    treePayload = await githubApi(`/repos/${repository.fullName}/git/trees/${expectedTree}?recursive=1`, ctx, env);
+    if (!Array.isArray(treePayload.tree) || expectedTree !== treePayload.sha) {
+      throw new Error("Unable to verify the repository tree for this commit");
+    }
   } catch (error) {
     if (error?.code === "GITHUB_RATE_LIMIT") {
       const snapshot = await loadArchiveSnapshot(repository, ctx);
@@ -568,14 +606,20 @@ export async function loadRepositorySnapshot(input, env = {}, ctx = {}) {
     throw error;
   }
   const branch = metadata.default_branch;
-  const completeTree = Array.isArray(treePayload.tree) ? treePayload.tree : [];
-  const tree = bounded(completeTree, MAX_TREE_ENTRIES).map(({ path, type, size, sha }) => ({ path, type, size: size || 0, sha }));
+  const completeTree = treePayload.tree;
+  const tree = bounded(completeTree, MAX_TREE_ENTRIES).map(({ path, type, size, sha }) => ({ path, type, size, sha }));
   const treeTruncated = Boolean(treePayload.truncated) || completeTree.length > MAX_TREE_ENTRIES;
+  const ref = branchInfo.commit.sha;
+  const selected = mapOnly ? tree.filter(entry => entry.path === "package.json") : tree;
   const [files, githubStatus, migrationCapability] = await Promise.all([
-    fetchSelectedFiles(repository, branch, tree),
-    loadGithubStatus(repository, branch, ctx, env),
-    fetchMigrationCapability(repository, branch, tree, treeTruncated),
+    fetchSelectedFiles(repository, ref, selected),
+    mapOnly ? unavailableGithubStatus(branch, "not_requested") : loadGithubStatus(repository, branch, branchInfo, ctx, env),
+    mapOnly ? null : fetchMigrationCapability(repository, ref, tree, treeTruncated),
   ]);
+  const unread = selectFiles(selected).filter(entry => !files.some(file => file.path === entry.path && !file.truncated)).map(entry => entry.path);
+  if (tree.some(entry => entry.path === "package.json") && !files.some(file => file.path === "package.json") && !unread.includes("package.json")) {
+    unread.push("package.json");
+  }
   return {
     repository: {
       owner: repository.owner,
@@ -591,15 +635,16 @@ export async function loadRepositorySnapshot(input, env = {}, ctx = {}) {
       fork: Boolean(metadata.fork),
       pushedAt: metadata.pushed_at,
       license: metadata.license?.spdx_id || null,
-      headCommitSha: githubStatus.headCommitSha,
+      headCommitSha: ref,
     },
     tree,
     files,
-    capabilityFiles: { migrations: migrationCapability.files },
-    capabilityCoverage: { migrations: migrationCapability.coverage },
+    capabilityFiles: migrationCapability ? { migrations: migrationCapability.files } : {},
+    capabilityCoverage: migrationCapability ? { migrations: migrationCapability.coverage } : {},
     githubStatus,
     limits: {
       treeEntriesObserved: tree.length,
+      unread,
       treeTruncated,
       filesRead: files.length,
       maxFiles: MAX_FILES,
@@ -666,7 +711,13 @@ async function optionalGithubAppApi(client, path, options = {}) {
   }
 }
 
-function decodeContentsFile(payload, entry) {
+function invalidGithubEvidence() {
+  return Object.assign(new Error("GitHub verification response did not match the requested revision"), {
+    code: "GITHUB_APP_RESPONSE_INVALID",
+  });
+}
+
+async function decodeContentsFile(payload, entry) {
   if (payload === null) return null;
   if (!payload || Array.isArray(payload) || payload.type !== "file" || payload.path !== entry.path
     || payload.sha !== entry.sha || payload.encoding !== "base64" || Number(payload.size) > MAX_FILE_BYTES) {
@@ -694,6 +745,7 @@ function decodeContentsFile(payload, entry) {
     throw error;
   }
   const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
+  if (!await matchesGitBlob(entry, bytes)) throw invalidGithubEvidence();
   return { path: entry.path, text: decoder.decode(bytes), truncated: false };
 }
 
@@ -719,12 +771,21 @@ export async function loadCommitVerificationEvidence({ repository: input, baseSh
   const encodedHead = encodeURIComponent(headSha);
   const encodedBase = encodeURIComponent(baseSha);
   const commitResult = await optionalGithubAppApi(client, `${repositoryPrefix}/commits/${encodedHead}`);
-  const treeResult = await optionalGithubAppApi(client, `${repositoryPrefix}/git/trees/${encodedHead}?recursive=1`);
+  const treeSha = commitResult.value?.commit?.tree?.sha;
+  if (commitResult.available && (commitResult.value?.sha !== headSha.toLowerCase() || !/^[0-9a-f]{40}$/.test(treeSha))) {
+    throw invalidGithubEvidence();
+  }
+  const treeResult = commitResult.available
+    ? await optionalGithubAppApi(client, `${repositoryPrefix}/git/trees/${treeSha}?recursive=1`)
+    : { available: false, reason: commitResult.reason };
+  if (treeResult.available && (treeResult.value?.sha !== treeSha || !Array.isArray(treeResult.value.tree))) {
+    throw invalidGithubEvidence();
+  }
   const compareResult = await optionalGithubAppApi(client, `${repositoryPrefix}/compare/${encodedBase}...${encodedHead}`);
   const checksResult = await optionalGithubAppApi(client, `${repositoryPrefix}/commits/${encodedHead}/check-runs?per_page=100`);
   const statusResult = await optionalGithubAppApi(client, `${repositoryPrefix}/commits/${encodedHead}/status`);
   const tree = Array.isArray(treeResult.value?.tree)
-    ? bounded(treeResult.value.tree, MAX_TREE_ENTRIES).map(({ path, type, size, sha }) => ({ path, type, size: size || 0, sha }))
+    ? bounded(treeResult.value.tree, MAX_TREE_ENTRIES).map(({ path, type, size, sha }) => ({ path, type, size, sha }))
     : [];
   const byPath = new Map(tree.map((entry) => [entry.path, entry]));
   const files = [];

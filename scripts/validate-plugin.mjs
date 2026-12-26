@@ -1,5 +1,6 @@
 import { readFile, readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { TOOL_DEFINITIONS } from "../src/tools.js";
 
 const root = new URL("..", import.meta.url);
@@ -44,14 +45,22 @@ const skillRoot = new URL("../skills", import.meta.url);
 const skillNames = await readdir(skillRoot);
 if (skillNames.length !== 6) errors.push(`expected 6 skills, found ${skillNames.length}`);
 for (const name of skillNames) {
-  const directory = join(skillRoot.pathname, name);
+  const directory = join(fileURLToPath(skillRoot), name);
   if (!(await stat(directory)).isDirectory()) continue;
   const skill = await readFile(join(directory, "SKILL.md"), "utf8");
   const agent = await readFile(join(directory, "agents/openai.yaml"), "utf8");
   if (!skill.startsWith("---\nname:")) errors.push(`${name}: invalid SKILL.md frontmatter`);
   if (!skill.includes(`name: ${name}\n`)) errors.push(`${name}: folder and frontmatter name differ`);
   if (!/description: .{30,}/.test(skill)) errors.push(`${name}: description is missing or too short`);
-  if (!agent.includes("https://mcp.opstruth.io/mcp")) errors.push(`${name}: MCP dependency missing`);
+  const dependency = agent.split(/\r?\n/).map(line => line.trim());
+  for (const field of ['- type: "mcp"', 'value: "opstruth"', 'transport: "streamable_http"', 'url: "https://mcp.opstruth.io/mcp"']) {
+    if (dependency.filter(line => line === field).length !== 1) errors.push(`${name}: MCP dependency mismatch for ${field}`);
+  }
+  const references = new Set(skill.match(/\bopstruth_[a-z0-9_]+\b/g) || []);
+  if (!references.size) errors.push(`${name}: skill does not name a callable tool`);
+  for (const reference of references) {
+    if (!TOOL_DEFINITIONS.some(tool => tool.name === reference)) errors.push(`${name}: unknown MCP tool ${reference}`);
+  }
 }
 
 const toolNames = TOOL_DEFINITIONS.map((tool) => tool.name);
