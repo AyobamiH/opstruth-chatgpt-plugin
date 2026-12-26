@@ -787,17 +787,20 @@ export async function loadCustomerPullEvidence(handoff, ctx) {
     throw new Error("donestate_public_pull_scope_invalid");
   }
   const read = (suffix) => githubApi(`/repos/${fullName}/${suffix}`, ctx, {}, { fresh: true, redirect: "manual" });
-  const pr = await read(`pulls/${pullRequestNumber}`);
-  const repo = pr?.base?.repo;
+  const initial = await read(`pulls/${pullRequestNumber}`);
+  const repo = initial?.base?.repo;
   const samePublicRepository = (candidate) => candidate?.full_name === fullName && candidate.id === repo.id
     && candidate.private === false && candidate.visibility === "public"
     && candidate.owner?.type === "User" && candidate.owner.login === owner && candidate.owner.id === repo.owner.id;
-  if (!Number.isSafeInteger(repo?.id) || repo.id < 1 || !Number.isSafeInteger(repo.owner?.id) || repo.owner.id < 1
-    || !samePublicRepository(repo) || !samePublicRepository(pr.head?.repo)
-    || pr.user?.type !== "User" || pr.user.id !== repo.owner.id || pr.user.login !== owner
-    || pr.number !== pullRequestNumber || pr.html_url !== pullRequestUrl || pr.state !== "open" || pr.merged !== false
-    || repo.default_branch !== baseRef || pr.base.sha !== baseHeadSha || pr.base.ref !== baseRef || pr.head.sha !== headSha || pr.head.ref !== branchName
-    || pr.commits !== 1 || pr.changed_files !== 1) throw invalidGithubEvidence();
+  function validatePull(pr) {
+    if (!Number.isSafeInteger(repo?.id) || repo.id < 1 || !Number.isSafeInteger(repo.owner?.id) || repo.owner.id < 1
+      || !samePublicRepository(pr?.base?.repo) || !samePublicRepository(pr.head?.repo)
+      || pr.user?.type !== "User" || pr.user.id !== repo.owner.id || pr.user.login !== owner
+      || pr.number !== pullRequestNumber || pr.html_url !== pullRequestUrl || pr.state !== "open" || pr.merged !== false
+      || pr.base.repo.default_branch !== baseRef || pr.base.sha !== baseHeadSha || pr.base.ref !== baseRef || pr.head.sha !== headSha || pr.head.ref !== branchName
+      || pr.commits !== 1 || pr.changed_files !== 1) throw invalidGithubEvidence();
+  }
+  validatePull(initial);
 
   // With exactly one parent equal to the sealed base, the commit's file list
   // is the complete base-to-head delta. Reject renames, additions and deletions.
@@ -828,6 +831,8 @@ export async function loadCustomerPullEvidence(handoff, ctx) {
     || before[key] === after[key]) throw invalidGithubEvidence();
   before[key] = after[key];
   if (JSON.stringify(before, null, indent) + ending !== file.text) throw invalidGithubEvidence();
+  // Recheck mutable refs and ownership after reading both immutable snapshots.
+  validatePull(await read(`pulls/${pullRequestNumber}`));
   return {
     repository: { fullName, providerRepositoryId: repo.id },
     subject: { commitAvailable: true, observedHeadSha: commit.sha, commitUrl: commit.html_url, pullRequestUrl },

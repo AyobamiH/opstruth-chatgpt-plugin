@@ -296,7 +296,7 @@ function publicHandoff(path = invoice, subjectChanges = {}) {
   });
 }
 
-function customerMock(t, mutate = () => {}, text = '{"total":55}') {
+function customerMock(t, mutate = () => {}, text = '{"total":55}', beforeFinal = () => {}) {
   const owner = { type: "User", id: 22, login: "SampleOwner" };
   const repo = { full_name: customer, default_branch: "main", owner, id: 234, private: false, visibility: "public" };
   const pr = {
@@ -319,7 +319,10 @@ function customerMock(t, mutate = () => {}, text = '{"total":55}') {
     assert.equal(request.redirect, "manual");
     calls.push(request.url);
     const root = "https://api.github.com/repos/" + customer;
-    if (request.url === root + "/pulls/7") return Response.json(pr);
+    if (request.url === root + "/pulls/7") {
+      if (calls.length > 1) beforeFinal(pr);
+      return Response.json(pr);
+    }
     if (request.url === root + "/commits/" + HEAD) return Response.json(commit);
     if (request.url === root + "/contents/" + invoice + "?ref=" + HEAD) return Response.json(payload);
     if (request.url === root + "/contents/" + invoice + "?ref=" + BASE) {
@@ -331,14 +334,21 @@ function customerMock(t, mutate = () => {}, text = '{"total":55}') {
   return calls;
 }
 
-test("personal fork receives a signed v2 decision for its own PR with four fresh anonymous reads", async (t) => {
+test("personal fork receives a signed v2 decision for its own PR with five fresh anonymous reads", async (t) => {
   const calls = customerMock(t);
   const result = await verifyDoneStateHandoff(await publicHandoff(), testSigningEnv());
   assert.equal(result.report.decision, "verified");
   assert.equal(result.report.subject.providerRepositoryId, 234);
   assert.ok(result.report.evidenceRefs.includes(site + "/pull/7"));
   assert.equal(await signatureValid(result.attestation), true);
-  assert.equal(calls.length, 4);
+  assert.equal(calls.length, 5);
+  assert.equal(calls.at(-1), calls[0]);
+});
+
+test("anonymous verification rejects a PR that moved during evidence collection", async (t) => {
+  const calls = customerMock(t, undefined, undefined, (pr) => { pr.head.sha = TREE; });
+  await assert.rejects(verifyDoneStateHandoff(await publicHandoff(), testSigningEnv()), /response did not match/);
+  assert.equal(calls.length, 5);
 });
 
 test("anonymous verification contradicts incorrect JSON", async (t) => {
