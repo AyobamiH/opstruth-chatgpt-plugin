@@ -59,6 +59,19 @@ test("analytics writes are best effort and use waitUntil", async () => {
   assert.equal(writes[0].blobs[1], "opstruth_probe_deployment");
 });
 
+test("repository failures emit only bounded categories without subject details", () => {
+  for (const [error, expected] of [
+    [Object.assign(new Error("private input"), { code: "REPOSITORY_INPUT_INVALID" }), "input_invalid"],
+    [Object.assign(new Error("private metadata"), { code: "REPOSITORY_UNAVAILABLE" }), "repository_unavailable"],
+    [Object.assign(new Error("private upstream body"), { code: "GITHUB_RATE_LIMIT" }), "github_rate_limit"],
+    [new Error("Repository was not found or is not public: private/customer"), "other"],
+  ]) {
+    const point = analyticsPoint({ outcome: "error", errorCategory: classifyToolError(error) });
+    assert.equal(point.blobs[9], expected);
+    assert.doesNotMatch(JSON.stringify(point), /private|customer/);
+  }
+});
+
 test("caller supplied labels cannot enter aggregate dimensions", () => {
   const point = analyticsPoint({ tool: "customer_123", outcome: "private_case", client: "secret_id", errorCategory: "customer_error_text" });
   assert.deepEqual(point.indexes, ["unknown"]);

@@ -4,7 +4,7 @@ import { TOOL_DEFINITIONS } from "./tools.js";
 const TOOL_NAMES = new Set(TOOL_DEFINITIONS.map((tool) => tool.name));
 const OUTCOMES = new Set(["success", "error"]);
 const CLIENTS = new Set(["chatgpt", "codex", "mcp"]);
-const ERROR_CATEGORIES = new Set(["none", "tool_not_found", "input_invalid", "signing_unavailable", "other"]);
+const ERROR_CATEGORIES = new Set(["none", "tool_not_found", "input_invalid", "signing_unavailable", "repository_unavailable", "github_rate_limit", "other"]);
 const VERDICTS = new Set(["verified", "partial", "contradicted", "unproven", "ready_for_live_validation", "insufficient_evidence", "not_ready", "blocked", "none"]);
 const FEEDBACK_REASONS = new Set(["useful", "missed_evidence", "false_warning", "unclear_result", "incorrect_binding"]);
 const FEEDBACK_SURFACES = new Set(["chatgpt", "codex", "mcp", "website"]);
@@ -15,6 +15,9 @@ export function shouldRecordAnalytics(request) {
 
 export function classifyToolError(error) {
   const message = error instanceof Error ? error.message : "";
+  if (error?.code === "REPOSITORY_INPUT_INVALID") return "input_invalid";
+  if (error?.code === "REPOSITORY_UNAVAILABLE") return "repository_unavailable";
+  if (error?.code === "GITHUB_RATE_LIMIT") return "github_rate_limit";
   if (message === "tool_not_found" || message === "tool_handler_not_found") return "tool_not_found";
   if (message.startsWith("tool_input_invalid:") || message === "tool_input_exceeds_1_mib") return "input_invalid";
   if (message === "opstruth_signing_identity_required") return "signing_unavailable";

@@ -63,6 +63,8 @@ test("both reports weight sampling and explicitly request JSON; HTTP responses s
   }
   assert.ok(usage.includes("SUM(if(double2 >= 200 AND double2 < 300, _sample_interval, 0)) AS transport_responses"));
   assert.match(usage, /blob3 AS outcome/);
+  assert.match(usage, /blob10 AS error_category/);
+  assert.match(usage, /GROUP BY tool, outcome, .*error_category/);
   assert.match(feedback, /SUM\(_sample_interval\) AS responses/);
   for (const sql of [usage, feedback]) {
     assert.match(sql, /FORMAT JSON/);

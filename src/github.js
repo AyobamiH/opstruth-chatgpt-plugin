@@ -27,20 +27,20 @@ export function parseRepository(input) {
     try {
       url = new URL(candidate);
     } catch {
-      throw new Error("Repository URL is invalid");
+      throw Object.assign(new Error("Repository URL is invalid"), { code: "REPOSITORY_INPUT_INVALID" });
     }
     if (url.protocol !== "https:" || url.host !== "github.com" || url.username || url.password
       || /\\|\/(?:\.|%2e){1,2}(?:\/|$)/i.test(value.split(/[?#]/)[0])) {
-      throw new Error("Only public GitHub repositories are supported");
+      throw Object.assign(new Error("Only public GitHub repositories are supported"), { code: "REPOSITORY_INPUT_INVALID" });
     }
     candidate = url.pathname.slice(1).replace(/\/+$/, "");
     if (candidate.split("/").length > 2) {
-      throw new Error("Use the repository root. This check covers the default branch only.");
+      throw Object.assign(new Error("Use the repository root. This check covers the default branch only."), { code: "REPOSITORY_INPUT_INVALID" });
     }
   }
   candidate = candidate.replace(/\.git$/, "");
   if (!/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}$/.test(candidate) || candidate.includes("..") || candidate.endsWith("/.")) {
-    throw new Error("Repository must be owner/name or a public GitHub URL");
+    throw Object.assign(new Error("Repository must be owner/name or a public GitHub URL"), { code: "REPOSITORY_INPUT_INVALID" });
   }
   const [owner, repo] = candidate.split("/");
   return { owner, repo, fullName: `${owner}/${repo}`, htmlUrl: `https://github.com/${owner}/${repo}` };
@@ -77,7 +77,7 @@ async function githubApi(path, ctx, env = {}, options = {}) {
   const request = new Request(`https://api.github.com${path}`, { headers });
   const response = options.fresh ? await fetch(request) : await cachedFetch(request, ctx);
   if (!response.ok) {
-    if (response.status === 404) throw new Error("Repository was not found or is not public");
+    if (response.status === 404) throw Object.assign(new Error("Repository was not found or is not public"), { code: "REPOSITORY_UNAVAILABLE" });
     if (response.status === 429 || (response.status === 403 && response.headers.get("x-ratelimit-remaining") === "0")) {
       const error = new Error("GitHub public rate limit reached");
       error.code = "GITHUB_RATE_LIMIT";
@@ -302,7 +302,7 @@ async function loadArchiveSnapshot(repository, ctx) {
     redirect: "manual",
     headers: { "user-agent": `opstruth-chatgpt-plugin/${PLUGIN_VERSION}` },
   }));
-  if (headResponse.status === 404) throw new Error("Repository was not found or is not public");
+  if (headResponse.status === 404) throw Object.assign(new Error("Repository was not found or is not public"), { code: "REPOSITORY_UNAVAILABLE" });
 
   let archiveUrl = `https://codeload.github.com/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.repo)}/tar.gz/HEAD`;
   let headCommitSha = null;
@@ -320,7 +320,7 @@ async function loadArchiveSnapshot(repository, ctx) {
 
   const request = new Request(archiveUrl, { headers: { "user-agent": `opstruth-chatgpt-plugin/${PLUGIN_VERSION}` } });
   const response = await cachedFetch(request, ctx);
-  if (response.status === 404) throw new Error("Repository was not found or is not public");
+  if (response.status === 404) throw Object.assign(new Error("Repository was not found or is not public"), { code: "REPOSITORY_UNAVAILABLE" });
   if (!response.ok) throw new Error(`GitHub archive request failed with status ${response.status}`);
   const contentLength = Number(response.headers.get("content-length") || 0);
   if (contentLength > MAX_ARCHIVE_COMPRESSED_BYTES) throw new Error("GitHub archive exceeded the 64 MiB compressed safety limit");

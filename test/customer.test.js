@@ -46,9 +46,15 @@ test("first inspection needs only identity, branch, immutable tree and optional 
 });
 
 test("blocked first call gives a safe recovery step and keeps the protocol failure", async () => {
+  const writes = [];
+  const pending = [];
   const r = await handleRpc({ jsonrpc: "2.0", method: "tools/call", id: 7,
     params: { name: "opstruth_inspect_repository", arguments: { repository_url: "https://wrong.example/hidden" } } },
-    new Request("https://example.test/mcp"), {}, {});
+    new Request("https://example.test/mcp"), { OPSTRUTH_ANALYTICS: { writeDataPoint: p => writes.push(p) } },
+    { waitUntil: p => pending.push(p) });
+  await Promise.all(pending);
+  assert.equal(writes[0].blobs[9], "input_invalid");
+  assert.doesNotMatch(JSON.stringify(writes), /hidden|wrong.example/);
   assert.ok(r.result.isError);
   assert.match(r.result.structuredContent.nextSafeStep, /owner\/name/);
   assert.doesNotMatch(JSON.stringify(r), /hidden/);
