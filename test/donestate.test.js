@@ -311,7 +311,14 @@ function customerMock(t, mutate = () => {}, text = '{"total":55}', beforeFinal =
     files: [{ filename: invoice, status: "modified", sha: blob.sha }],
   };
   const payload = { type: "file", path: invoice, encoding: "base64", ...blob, content: Buffer.from(text).toString("base64") };
-  mutate(pr, commit, payload);
+  const base = { sha: BASE, tree: { sha: "4".repeat(40) } };
+  commit.commit = { tree: { sha: TREE } };
+  const snapshot = (sha, file) => ({
+    sha, truncated: false, tree: [{ path: invoice, type: "blob", mode: "100644", ...file }],
+  });
+  const prior = snapshot(base.tree.sha, fixtureBlob('{"total":50}'));
+  const next = snapshot(TREE, blob);
+  mutate(pr, commit, payload, prior, next, base);
   const calls = [];
   t.mock.method(globalThis, "fetch", async (request) => {
     assert.equal(request.method, "GET");
@@ -323,6 +330,9 @@ function customerMock(t, mutate = () => {}, text = '{"total":55}', beforeFinal =
       if (calls.length > 1) beforeFinal(pr);
       return Response.json(pr);
     }
+    if (request.url === root + "/git/commits/" + BASE) return Response.json(base);
+    if (request.url === root + "/git/trees/" + TREE + "?recursive=1") return Response.json(next);
+    if (request.url === root + "/git/trees/" + base.tree.sha + "?recursive=1") return Response.json(prior);
     if (request.url === root + "/commits/" + HEAD) return Response.json(commit);
     if (request.url === root + "/contents/" + invoice + "?ref=" + HEAD) return Response.json(payload);
     if (request.url === root + "/contents/" + invoice + "?ref=" + BASE) {
@@ -334,21 +344,21 @@ function customerMock(t, mutate = () => {}, text = '{"total":55}', beforeFinal =
   return calls;
 }
 
-test("personal fork receives a signed v2 decision for its own PR with five fresh anonymous reads", async (t) => {
+test("personal fork receives a signed v2 decision for its own PR with eight fresh anonymous reads", async (t) => {
   const calls = customerMock(t);
   const result = await verifyDoneStateHandoff(await publicHandoff(), testSigningEnv());
   assert.equal(result.report.decision, "verified");
   assert.equal(result.report.subject.providerRepositoryId, 234);
   assert.ok(result.report.evidenceRefs.includes(site + "/pull/7"));
   assert.equal(await signatureValid(result.attestation), true);
-  assert.equal(calls.length, 5);
+  assert.equal(calls.length, 8);
   assert.equal(calls.at(-1), calls[0]);
 });
 
 test("anonymous verification rejects a PR that moved during evidence collection", async (t) => {
   const calls = customerMock(t, undefined, undefined, (pr) => { pr.head.sha = TREE; });
   await assert.rejects(verifyDoneStateHandoff(await publicHandoff(), testSigningEnv()), /response did not match/);
-  assert.equal(calls.length, 5);
+  assert.equal(calls.length, 8);
 });
 
 test("anonymous verification contradicts incorrect JSON", async (t) => {
@@ -397,4 +407,32 @@ test("anonymous verification refuses changes outside the approved scalar", async
 test("anonymous verification refuses duplicate keys", async (t) => {
   customerMock(t, undefined, '{"total":50,"total":55}');
   await assert.rejects(verifyDoneStateHandoff(await publicHandoff(), testSigningEnv()), /response did not match/);
+});
+
+for (const [description, change] of [
+  ["base symlink with dereferenced contents", (a) => { a.tree[0].mode = "120000"; }],
+  ["head symlink with dereferenced contents", (_, b) => { b.tree[0].mode = "120000"; }],
+  ["mode change", (_, b) => { b.tree[0].mode = "100755"; }],
+  ["gitlink", (a) => { a.tree[0].type = "commit"; }],
+  ["missing entry", (a) => { a.tree = []; }],
+  ["duplicate path", (_, b) => { b.tree.push(b.tree[0]); }],
+  ["wrong base blob", (a) => { a.tree[0].sha = HEAD; }],
+  ["wrong head blob", (_, b) => { b.tree[0].sha = BASE; }],
+  ["mismatched size", (a) => { a.tree[0].size++; }],
+  ["truncated tree", (a) => { a.truncated = true; }],
+  ["unconfirmed completeness", (_, b) => { delete b.truncated; }],
+  ["different tree", (a) => { a.sha = HEAD; }],
+  ["different base commit", (_, b, base) => { base.sha = HEAD; }],
+]) {
+  test("public JSON verification rejects " + description, async (t) => {
+    customerMock(t, (pr, commit, payload, ...trees) => change(...trees));
+    await assert.rejects(verifyDoneStateHandoff(await publicHandoff(), testSigningEnv()), /response did not match/);
+  });
+}
+
+test("public JSON accepts preserved regular executable mode", async (t) => {
+  customerMock(t, (pr, commit, payload, a, b) => { a.tree[0].mode = b.tree[0].mode = "100755"; });
+  const result = await verifyDoneStateHandoff(await publicHandoff(), testSigningEnv());
+  assert.equal(result.report.decision, "verified");
+  assert.equal(await signatureValid(result.attestation), true);
 });

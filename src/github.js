@@ -810,11 +810,30 @@ export async function loadCustomerPullEvidence(handoff, ctx) {
     || commit.parents?.length !== 1 || commit.parents[0]?.sha !== baseHeadSha
     || commit.files?.length !== 1 || change?.filename !== path || change.status !== "modified"
     || !/^[a-f0-9]{40}$/.test(change.sha)) throw invalidGithubEvidence();
-  async function documentAt(sha, expectedBlob) {
+  // Contents can follow a symlink. Establish type and identity independently
+  // on both sealed commits before accepting either Contents response.
+  async function entryAt(treeSha) {
+    if (typeof treeSha !== "string" || !/^[a-f0-9]{40}$/.test(treeSha)) throw invalidGithubEvidence();
+    const snapshot = await read(`git/trees/${treeSha}?recursive=1`);
+    if (snapshot?.sha !== treeSha || snapshot.truncated !== false || !Array.isArray(snapshot.tree)
+      || snapshot.tree.length > MAX_TREE_ENTRIES) throw invalidGithubEvidence();
+    const matches = snapshot.tree.filter((item) => item?.path === path);
+    const entry = matches[0];
+    if (matches.length !== 1 || entry.type !== "blob" || !["100644", "100755"].includes(entry.mode)
+      || typeof entry.sha !== "string" || !/^[a-f0-9]{40}$/.test(entry.sha)
+      || !Number.isSafeInteger(entry.size) || entry.size < 1 || entry.size > 65536) throw invalidGithubEvidence();
+    return entry;
+  }
+  const base = await read(`git/commits/${baseHeadSha}`);
+  if (base?.sha !== baseHeadSha) throw invalidGithubEvidence();
+  const prior = await entryAt(base.tree?.sha);
+  const next = await entryAt(commit.commit?.tree?.sha);
+  if (prior.mode !== next.mode || next.sha !== change.sha) throw invalidGithubEvidence();
+  async function documentAt(sha, entry) {
     const payload = await read(`contents/${path}?ref=${sha}`);
-    if (!Number.isSafeInteger(payload?.size) || payload.size < 1 || payload.size > 65536
-      || payload.submodule_git_url || payload.target) throw invalidGithubEvidence();
-    const file = await decodeContentsFile(payload, { path, sha: expectedBlob ?? payload.sha, size: payload.size });
+    if (payload?.size !== entry.size || payload.sha !== entry.sha
+      || Object.hasOwn(payload, "submodule_git_url") || Object.hasOwn(payload, "target")) throw invalidGithubEvidence();
+    const file = await decodeContentsFile(payload, entry);
     const document = JSON.parse(file.text);
     if (!document || Array.isArray(document) || typeof document !== "object"
       || !Object.hasOwn(document, value.pointer.slice(1))) throw invalidGithubEvidence();
@@ -824,8 +843,8 @@ export async function loadCustomerPullEvidence(handoff, ctx) {
     if (indent === undefined || file.text.includes("\uFFFD")) throw invalidGithubEvidence();
     return { file, document, indent, ending };
   }
-  const { file, document: after } = await documentAt(headSha, change.sha);
-  const { document: before, indent, ending } = await documentAt(baseHeadSha);
+  const { file, document: after } = await documentAt(headSha, next);
+  const { document: before, indent, ending } = await documentAt(baseHeadSha, prior);
   const key = value.pointer.slice(1);
   if (typeof before[key] !== typeof value.expected || typeof after[key] !== typeof before[key]
     || before[key] === after[key]) throw invalidGithubEvidence();
