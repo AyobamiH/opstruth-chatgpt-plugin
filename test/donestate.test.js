@@ -436,3 +436,29 @@ test("public JSON accepts preserved regular executable mode", async (t) => {
   assert.equal(result.report.decision, "verified");
   assert.equal(await signatureValid(result.attestation), true);
 });
+
+const doneStateBot = { type: "Bot", id: 322516351, login: "donestate[bot]" };
+
+test("the pinned DoneState App bot is accepted across branding changes", async (t) => {
+  const calls = customerMock(t, pr => { pr.user = { ...doneStateBot }; });
+  const result = await verifyDoneStateHandoff(await publicHandoff(), testSigningEnv());
+  assert.equal(result.report.decision, "verified");
+  assert.equal(await signatureValid(result.attestation), true);
+  assert.equal(calls.length, 8);
+});
+
+for (const [label, change] of [
+  ["different bot with a matching name", { id: 9 }],
+  ["a user claiming the bot ID", { type: "User" }],
+  ["bot without a canonical login", { login: "donestate" }],
+]) {
+  test("anonymous verification rejects " + label, async (t) => {
+    customerMock(t, pr => { pr.user = { ...doneStateBot, ...change }; });
+    await assert.rejects(verifyDoneStateHandoff(await publicHandoff(), testSigningEnv()), /response did not match/);
+  });
+}
+
+test("the author cannot switch from owner to App during verification", async (t) => {
+  customerMock(t, undefined, undefined, pr => { pr.user = { ...doneStateBot }; });
+  await assert.rejects(verifyDoneStateHandoff(await publicHandoff(), testSigningEnv()), /response did not match/);
+});
