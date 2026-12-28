@@ -792,10 +792,17 @@ export async function loadCustomerPullEvidence(handoff, ctx) {
   const samePublicRepository = (candidate) => candidate?.full_name === fullName && candidate.id === repo.id
     && candidate.private === false && candidate.visibility === "public"
     && candidate.owner?.type === "User" && candidate.owner.login === owner && candidate.owner.id === repo.owner.id;
+  // GitHub App 4761698 has a stable bot account ID even when its slug changes.
+  // Names alone cannot prove publisher identity.
+  const doneStateBotId = 322516351;
   function validatePull(pr) {
+    const author = pr?.user;
+    const ownerPublished = author?.type === "User" && author.id === repo?.owner?.id && author.login === owner;
+    const appPublished = author?.type === "Bot" && author.id === doneStateBotId
+      && typeof author.login === "string" && /^[a-z0-9-]+\[bot\]$/i.test(author.login);
     if (!Number.isSafeInteger(repo?.id) || repo.id < 1 || !Number.isSafeInteger(repo.owner?.id) || repo.owner.id < 1
       || !samePublicRepository(pr?.base?.repo) || !samePublicRepository(pr.head?.repo)
-      || pr.user?.type !== "User" || pr.user.id !== repo.owner.id || pr.user.login !== owner
+      || (!ownerPublished && !appPublished) || author.id !== initial.user.id || author.login !== initial.user.login
       || pr.number !== pullRequestNumber || pr.html_url !== pullRequestUrl || pr.state !== "open" || pr.merged !== false
       || pr.base.repo.default_branch !== baseRef || pr.base.sha !== baseHeadSha || pr.base.ref !== baseRef || pr.head.sha !== headSha || pr.head.ref !== branchName
       || pr.commits !== 1 || pr.changed_files !== 1) throw invalidGithubEvidence();
