@@ -86,3 +86,64 @@ Historical blocker on 17 October: the environment refused the upstream disposabl
 At this preparation checkpoint the isolated Worker was deployed disabled, with its own encrypted signing key; the exact disposable draft and separately signed provenance existed. Publication and signed production acceptance were pending then. See the current synopsis for the later publication and recovery boundary.
 
 The health response preserves legacy sourceCommit as the permitted caller-workflow revision and explicitly exposes trustedWorkflowCommit plus serviceSourceCommit for the reviewed OpsTruth build revision. An unconfigured serviceSourceCommit is null. Activation records both exact revisions and the Cloudflare version, and the canary refuses a mismatch in either. This evidence-only metadata change adds no network access, mutation, credential or signing authority. The separate maintenance plane deploys reviewed source; OpsTruth remains GET-only against the inspected release.
+
+## Optional original-release recovery read authentication — source preparation
+
+The private recovery reader may use its own fine-grained Worker secret
+`RECOVERY_GITHUB_READ_TOKEN` and non-secret `RECOVERY_GITHUB_READ_UNTIL`.
+The cutoff must be canonical UTC with milliseconds, for example
+`2026-12-29T12:00:00.000Z`, strictly in the future and at most 24 hours away.
+It is an application use limit, not proof of the token's provider expiry.
+
+This option is available only with public `ENABLED=false`, private
+`READBACK_RECOVERY_ENABLED=true`, and the original public canary owner/repository
+IDs `47716486/1423718326`, release `416342082` and tag
+`v0.0.0-rc.2026101801`. The normal public verification reader remains anonymous.
+Both settings absent preserve the existing anonymous recovery behaviour.
+Configured missing, partial, malformed, expired or revoked credentials return
+the bounded `recovery_read_credentials_unavailable` availability refusal
+(status 503), with no fallback. Target or mode mismatch returns
+`recovery_read_configuration_invalid` (409). The existing controller must
+recognise the availability code and retain its original attempts, deadline,
+authority and transaction while waiting for a legitimate credential rotation.
+
+Authentication is constructed only for the three exact repository, tag-reference
+and release metadata GETs at `api.github.com`. API redirects are rejected.
+Both asset downloads and every allowed GitHub asset redirect remain anonymous.
+The reader holds credential material only in private per-invocation fields;
+request bodies, health, diagnostics, receipts, shared caches and durable state
+contain no credential values. OpsTruth performs its own metadata and byte reads
+and retains its independent signer and all existing evidence/freshness checks.
+
+### Provisioning precondition
+
+Before any deployment or activation of this option, the owner must independently
+establish the actual fine-grained grant: only public canary repository
+`1423718326`, Contents read and Metadata read, no write/publication privilege,
+and a known provider expiry/revocation procedure. The token prefix cannot prove
+those properties. Keep the reviewed grant/expiry evidence separate from secret
+values. The application cutoff must not exceed the verified provider expiry.
+
+The verifier credential must be separate from AgentProof's read credential,
+DoneState/executor credentials and all signing keys. Existing DoneState GitHub App
+bindings do not establish canary access and must not be repurposed. This service
+does not mint installation tokens, accept App keys or introduce a broker.
+Provision the secret only through the owner's supported private provider
+interface, never through MCP input, source, CI logs or model context. Remove the
+temporary bindings at closure. An identified credential location alone is not
+proof of a suitable grant.
+
+This source change and its synthetic boundary tests are not live authenticated
+acceptance. The actual canary read grant, protected review, exact-source deployment
+and independently verified existing-release outcome remain separate gates.
+No new publication request is authorised.
+
+### Provider quota waits
+
+Private recovery preserves the existing `public_readback_unavailable` status 503
+for observed GitHub rate limits. Only the fixed endpoint label, upstream status,
+and bounded numeric remaining/reset/Retry-After values cross the RPC boundary.
+No response body, arbitrary header or credential is retained. DoneState keeps its
+original deadline and honours these provider minimum waits; the reader makes no
+automatic retry or anonymous fallback. A 401 or 403 without quota evidence on an
+authenticated metadata read remains the distinct credential-availability refusal.

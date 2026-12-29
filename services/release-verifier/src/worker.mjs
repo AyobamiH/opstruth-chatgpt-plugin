@@ -3,7 +3,7 @@ import { createPrivateKey, createPublicKey, sign as signEd, createHash } from "n
 import { stableJson } from "../../../src/utils.js";
 import { validateReleaseReceipt, validateRunHandoff, validateRecoveryObservation } from "./trust.mjs";
 import { verifyReleaseV1Bytes } from "../../../verification-kits/release-v1/verify.js";
-import { PublicReleaseReader } from "./github-reader.mjs";
+import { PublicReleaseReader, createRecoveryReleaseReader, RecoveryReadRefusal } from "./github-reader.mjs";
 
 const ISSUER="https://token.actions.githubusercontent.com";
 const JWKS=createRemoteJWKSet(new URL(ISSUER+"/.well-known/jwks"),
@@ -115,6 +115,9 @@ async function evaluateBound(body,env,now,readerFactory,githubRunId,{recovery=fa
     // Only the binding-only path has verified both the receipt and its fresh sidecar.
     recoveryPublishedAt:recovery ? body.receipt.payload.after.publishedAt : undefined,
     trustedProvenanceFingerprints:[env.TRUSTED_PROVENANCE_SIGNER_FINGERPRINT],now});
+  // Credential expiry/revocation remains retryable without changing the run,
+  // receipt or authority. Recheck after I/O; the shared byte kit stays unchanged.
+  if(recovery&&observation.verdict!=="CONTRADICTED")reader.assertRecoveryReadAccess?.();
   // No production-signed false positive. Missing/contradicted observations
   // return status only; runtime can only accept a genuinely signed VERIFIED.
   if(observation.verdict!=="VERIFIED")
@@ -141,7 +144,7 @@ async function evaluateBound(body,env,now,readerFactory,githubRunId,{recovery=fa
 export async function evaluate(body,env,now=Date.now(),readerFactory=s=>new PublicReleaseReader(s),githubRunId){
   return evaluateBound(body,env,now,readerFactory,githubRunId);
 }
-export async function evaluateRecovery(body,env,now=Date.now(),readerFactory=s=>new PublicReleaseReader(s)){
+export async function evaluateRecovery(body,env,now=Date.now(),readerFactory=s=>createRecoveryReleaseReader(s,env)){
   try {
     trust(env,{recovery:true});
     demand(body&&Object.getPrototypeOf(body)===Object.prototype&&
@@ -154,6 +157,8 @@ export async function evaluateRecovery(body,env,now=Date.now(),readerFactory=s=>
   } catch(error) {
     // RPC errors must remain bounded reason codes; no provider response,
     // credentials, key material, or caller-supplied exception text escapes.
+    if(error instanceof RecoveryReadRefusal)return {state:"BLOCKED",signed:false,
+      reasonCode:error.code,status:error.status,...(error.diagnostic?{diagnostic:error.diagnostic}:{})};
     const trustCode=error instanceof Error&&/^release_trust:[a-z_]+$/.test(error.message)
       ?error.message.slice("release_trust:".length):null;
     return {state:"BLOCKED",signed:false,

@@ -1,8 +1,55 @@
-// No credentials, writes, API POST requests, or caching; narrowly allowlisted
-// public GitHub release readback and actual binary asset download.
+// GET-only and uncached. Ordinary reads and all asset downloads are anonymous.
+// Private recovery metadata may use its separately provisioned temporary read token.
 export const MAX_JSON_BYTES = 256 * 1024;
 export const REQUEST_TIMEOUT_MS = 12_000;
 const API = "https://api.github.com";
+const CANARY_PATH = "/repos/AyobamiH/agentproof-release-canary";
+const RECOVERY_TAG = "v0.0.0-rc.2026101801";
+const RECOVERY_API_PATHS = new Set([CANARY_PATH,
+  CANARY_PATH + "/git/ref/tags/" + RECOVERY_TAG,
+  CANARY_PATH + "/releases/416342082"]);
+export class RecoveryReadRefusal extends Error {
+  constructor(configuration = false) {
+    const code = configuration ? "recovery_read_configuration_invalid" : "recovery_read_credentials_unavailable";
+    super("read_only_release:" + code);
+    this.code = code; this.status = configuration ? 409 : 503;
+  }
+}
+function numericHeader(headers,name,maximum) {
+  const raw=headers.get(name);
+  if(typeof raw!=="string"||!/^\d{1,10}$/.test(raw))return null;
+  const value=Number(raw);
+  return Number.isSafeInteger(value)&&value<=maximum?value:null;
+}
+class RecoveryProviderReadRefusal extends RecoveryReadRefusal {
+  constructor(apiPath,response) {
+    super();this.code="public_readback_unavailable";
+    this.message="read_only_release:"+this.code;
+    this.diagnostic=Object.freeze({
+      endpoint:apiPath===CANARY_PATH?"repository":apiPath.includes("/git/ref/")?"tag":"release",
+      upstreamStatus:response.status,
+      rateLimitRemaining:numericHeader(response.headers,"x-ratelimit-remaining",1000000),
+      rateLimitReset:numericHeader(response.headers,"x-ratelimit-reset",9999999999),
+      retryAfterSeconds:numericHeader(response.headers,"retry-after",9999999999),
+    });
+  }
+}
+function recoveryReadHeaders(config,subject,apiPath) {
+  const token=config?.token,until=config?.until;
+  if(token===undefined&&until===undefined)return {};
+  if(config.enabled!=="false"||config.recoveryEnabled!=="true"||
+    subject.owner!=="AyobamiH"||subject.repository!=="agentproof-release-canary"||
+    subject.ownerId!==47716486||subject.repositoryId!==1423718326||
+    subject.releaseId!==416342082||subject.tagName!==RECOVERY_TAG||
+    !RECOVERY_API_PATHS.has(apiPath))throw new RecoveryReadRefusal(true);
+  const cutoff=typeof until==="string"&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(until)
+    ?Date.parse(until):NaN;
+  const remaining=cutoff-Date.now();
+  if(typeof token!=="string"||!/^github_pat_[A-Za-z0-9_]{40,200}$/.test(token)||
+    !Number.isFinite(cutoff)||new Date(cutoff).toISOString()!==until||
+    remaining<=0||remaining>86400000)throw new RecoveryReadRefusal();
+  return {authorization:"Bearer "+token};
+}
 const TRUSTED_DOWNLOAD_HOSTS = new Set([
   "github.com", "release-assets.githubusercontent.com",
   "objects.githubusercontent.com", "github-releases.githubusercontent.com",
@@ -23,7 +70,7 @@ async function readBytes(response,max,signal){
   }}finally{signal.removeEventListener("abort",abort);void reader.cancel().catch(()=>{});}
   return new Uint8Array(Buffer.concat(chunks));
 }
-async function publicGet(url,accept,maxBytes,allowAssetRedirect=false,options={}){
+async function publicGet(url,accept,maxBytes,allowAssetRedirect=false,options={},metadataHeaders={}){
   const timeoutMs=options.timeoutMs??REQUEST_TIMEOUT_MS;
   required(Number.isSafeInteger(timeoutMs)&&timeoutMs>0&&timeoutMs<=REQUEST_TIMEOUT_MS,"invalid_timeout");
   const signal=AbortSignal.timeout(timeoutMs),fetcher=options.fetcher??fetch;
@@ -33,9 +80,12 @@ async function publicGet(url,accept,maxBytes,allowAssetRedirect=false,options={}
     required(next.protocol==="https:" && next.username==="" && next.password==="" && next.port==="" &&
       !next.hash && (hops===0 ? next.hostname==="api.github.com" || next.hostname==="github.com" :
       TRUSTED_DOWNLOAD_HOSTS.has(next.hostname)),"unsupported_download_host");
+    const authenticated=metadataHeaders.authorization!==undefined;
+    if(authenticated&&(!RECOVERY_API_PATHS.has(next.pathname)||next.origin!==API||
+      next.search||allowAssetRedirect||hops!==0))throw new RecoveryReadRefusal(true);
     const response=await fetcher(next.href,{method:"GET",redirect:"manual",cache:"no-store",signal,
       headers:{"accept":accept,"user-agent":"opstruth-independent-release-verifier/1.0",
-        "x-github-api-version":"2022-11-28"}});
+        "x-github-api-version":"2022-11-28",...metadataHeaders}});
     if([301,302,303,307,308].includes(response.status)){
       void response.body?.cancel().catch(()=>{});
       required(allowAssetRedirect && ++hops<=3,"unexpected_redirect");
@@ -47,15 +97,21 @@ async function publicGet(url,accept,maxBytes,allowAssetRedirect=false,options={}
     }
     if(!response.ok||response.status!==200){
       void response.body?.cancel().catch(()=>{});
+      if(next.origin===API&&RECOVERY_API_PATHS.has(next.pathname)&&
+        (response.status===429||(response.status===403&&
+          (numericHeader(response.headers,"x-ratelimit-remaining",1000000)===0||
+            numericHeader(response.headers,"retry-after",9999999999)!==null))))
+        throw new RecoveryProviderReadRefusal(next.pathname,response);
+      if(authenticated&&[401,403].includes(response.status))throw new RecoveryReadRefusal();
       required(false,"provider_not_available");
     }
     return readBytes(response,maxBytes,signal);
   }
 }
-async function jsonGet(path,options){
+async function jsonGet(path,options,metadataHeaders){
   required(/^\/repos\/AyobamiH\/agentproof-release-canary(?:\/[A-Za-z0-9._/-]+)?$/.test(path),
     "unexpected_api_path");
-  const bytes=await publicGet(API+path,"application/vnd.github+json",MAX_JSON_BYTES,false,options);
+  const bytes=await publicGet(API+path,"application/vnd.github+json",MAX_JSON_BYTES,false,options,metadataHeaders);
   const raw=new TextDecoder("utf-8",{fatal:true}).decode(bytes);
   required(!raw.includes("\u0000"),"invalid_json");
   const data=JSON.parse(raw);
@@ -63,19 +119,38 @@ async function jsonGet(path,options){
   return data;
 }
 export class PublicReleaseReader {
-  constructor(subject,options={}){this.subject=subject;this.assets=new Map();this.options=options;}
+  #recoveryRead;
+  #readUnavailable=null;
+  constructor(subject,options={},recoveryRead){
+    this.subject=subject;this.assets=new Map();this.options=options;
+    this.#recoveryRead=recoveryRead;this.assertRecoveryReadAccess();
+  }
+  assertRecoveryReadAccess(){
+    if(this.#readUnavailable)throw this.#readUnavailable;
+    recoveryReadHeaders(this.#recoveryRead,this.subject,CANARY_PATH);
+  }
+  async #metadata(apiPath){
+    try{
+      return await jsonGet(apiPath,this.options,recoveryReadHeaders(this.#recoveryRead,this.subject,apiPath));
+    }catch(error){
+      // Preserve only fixed categories and allowlisted numeric retry hints across
+      // the byte verifier's UNPROVEN result; never retain credentials or bodies.
+      if(error instanceof RecoveryReadRefusal&&error.status===503)this.#readUnavailable=error;
+      throw error;
+    }
+  }
   async observe(subject){
     required(JSON.stringify(subject)===JSON.stringify(this.subject),"subject_changed");
     required(subject.owner==="AyobamiH"&&subject.repository==="agentproof-release-canary"&&
       subject.ownerId===47716486&&subject.repositoryId===1423718326,"repository_not_allowed");
-    const repo=await jsonGet("/repos/AyobamiH/agentproof-release-canary",this.options);
+    const repo=await this.#metadata("/repos/AyobamiH/agentproof-release-canary");
     required(repo.id===subject.repositoryId&&repo.owner?.id===subject.ownerId&&
       repo.owner?.login===subject.owner&&repo.name===subject.repository&&
       repo.private===false,"repository_identity_changed");
-    const ref=await jsonGet("/repos/AyobamiH/agentproof-release-canary/git/ref/tags/"+subject.tagName,this.options);
+    const ref=await this.#metadata("/repos/AyobamiH/agentproof-release-canary/git/ref/tags/"+subject.tagName);
     required(ref.ref==="refs/tags/"+subject.tagName&&ref.object?.type==="commit"&&
       ref.object.sha===subject.tagCommit,"tag_commit_changed");
-    const release=await jsonGet("/repos/AyobamiH/agentproof-release-canary/releases/"+subject.releaseId,this.options);
+    const release=await this.#metadata("/repos/AyobamiH/agentproof-release-canary/releases/"+subject.releaseId);
     required(release.id===subject.releaseId&&release.tag_name===subject.tagName&&
       Array.isArray(release.assets)&&release.assets.length===2,"release_identity_changed");
     const pkg=release.assets.find(x=>x.id===subject.packageAssetId);
@@ -103,4 +178,13 @@ export class PublicReleaseReader {
         this.subject.tagName+"/"),"download_url_not_allowlisted");
     return publicGet(url,"application/octet-stream",maxBytes,true,this.options);
   }
+}
+
+// Only the binding-only recovery path selects these private Worker settings.
+// No App key, credential broker, publisher token or caller credential is accepted.
+export function createRecoveryReleaseReader(subject,env,options={}){
+  return new PublicReleaseReader(subject,options,Object.freeze({
+    enabled:env.ENABLED,recoveryEnabled:env.READBACK_RECOVERY_ENABLED,
+    token:env.RECOVERY_GITHUB_READ_TOKEN,until:env.RECOVERY_GITHUB_READ_UNTIL,
+  }));
 }
