@@ -21,9 +21,9 @@ const target={
   packageDigest:"",provenanceAssetId:8003,provenanceDigest:"",
 };
 const stamp=Date.now(), githubRunId="3";
-async function fixture(at=stamp,provenanceTime=at-2500){
+async function fixture(at=stamp,provenanceTime=at-2500,selectedTarget=target){
   const blob=new TextEncoder().encode("synthetic package with independently hashed bytes");
-  const partial={...target,packageDigest:"sha256:"+await sha256(blob)};
+  const partial={...selectedTarget,packageDigest:"sha256:"+await sha256(blob)};
   const {provenanceDigest:_,provenanceAssetId:__ignoreSelfAssetId,...withoutSelfDigest}=partial;
   const unsignedManifest={
     schema:"opstruth.release-v1.provenance.v1",
@@ -125,8 +125,8 @@ async function fixture(at=stamp,provenanceTime=at-2500){
   };
   return{subject,receipt,reader,env,body:{runId,transactionId,receipt,handoff}};
 }
-async function recoveryFixture(age=2*24*3600_000,provenanceTime){
-  const f=await fixture(stamp-age,provenanceTime),p=f.receipt.payload;
+async function recoveryFixture(age=2*24*3600_000,provenanceTime,selectedTarget=target){
+  const f=await fixture(stamp-age,provenanceTime,selectedTarget),p=f.receipt.payload;
   const request={stateDirectory:"/tmp/agentproof-release-canary-"+githubRunId,
     transactionId:p.transactionId,nonce:p.nonce,idempotencyKey:p.idempotencyKey,
     subject:p.subject,approval:p.approval};
