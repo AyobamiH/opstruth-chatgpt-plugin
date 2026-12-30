@@ -202,3 +202,11 @@ Evidence Graph v1 is complete only when:
 - `opstruth_verify_execution_result` validates a complete handoff chain against separate authorizer and executor trust allowlists, enforces signer-role separation, and performs fresh independent observation before signing a VerificationResult.
 
 The runtime implementation is in `src/evidence-graph.js`, canonicalisation in `src/canonical.js`, protocol verification in `src/protocol.js`, and deterministic post-execution evaluation in `src/post-execution.js`. Graph and delta schemas are under `schemas/`.
+
+### Hosted jobs blocked before execution
+
+The signed snapshot reports GitHub ruleset contexts and hosted Actions separately. A failed workflow keeps its original conclusion. A later success or a skipped workflow cannot hide a failure on the same head.
+
+When all observed required ruleset contexts pass on that head, the public reader can check up to four failed attempts and six failure annotations. It requires complete pages, matching GitHub Actions suites, runs, attempts and job identifiers, zero assigned runners, empty step lists and GitHub's billing refusal on each failure. A cancelled sibling must also have no runner and no steps. The graph records job identifiers and the reason, excludes blocked runs from tested-by edges, and marks hosted CI unproven. A real test failure, incomplete evidence or an unrelated annotation cannot qualify. No failed check is rewritten.
+
+A verified ruleset alongside blocked hosted CI gives a partial repository assessment. The snapshot does not establish deployment or release readiness, and it does not claim that every optional job has a replacement.
