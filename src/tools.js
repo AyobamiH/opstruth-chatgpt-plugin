@@ -354,7 +354,7 @@ export async function callTool(name, args = {}, env = {}, ctx = {}, options = {}
     return textResult(report, `OpsTruth evidence receipt verification: ${report.reason}. Cryptographically valid: ${report.cryptographicallyValid}. Trusted: ${report.trusted}.`);
   }
   if (name === "opstruth_snapshot_evidence") {
-    const snapshot = await loadRepositorySnapshot(args.repository_url, env, ctx);
+    const snapshot = await loadRepositorySnapshot(args.repository_url, env, ctx, { evidenceOnly: true });
     const deploymentReport = args.deployment_url
       ? await probeDeployment({ deployment_url: args.deployment_url, health_paths: args.health_paths })
       : null;

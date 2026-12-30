@@ -300,3 +300,35 @@ test("MCP independently verifies an executor receipt against fresh GitHub eviden
     restore();
   }
 });
+
+test("snapshot keeps verified identity under file-tree and optional workflow rate limits", async () => {
+  const restore = installGithubFetchMock();
+  const fixture = globalThis.fetch;
+  const seen = [];
+  let limited = false;
+  globalThis.fetch = async request => {
+    const url = new URL(request.url || request);
+    seen.push(url.pathname);
+    if (url.pathname.includes("/git/trees/") || (limited && url.pathname.endsWith("/actions/runs"))) {
+      return new Response("", { status: 429 });
+    }
+    return fixture(request);
+  };
+  try {
+    for (limited of [false, true]) {
+      seen.length = 0;
+      const response = await handleRpc({
+        jsonrpc: "2.0", id: 87, method: "tools/call",
+        params: { name: "opstruth_snapshot_evidence", arguments: { repository_url: "Example/project" } },
+      }, new Request("https://example.test/mcp", { method: "POST" }), {}, {});
+      const graph = response.result.structuredContent;
+      assert.deepEqual(seen, ["/repos/Example/project", "/repos/Example/project/branches/main", "/repos/Example/project/actions/runs"]);
+      assert.ok(graph.subject.repositoryId);
+      assert.equal(graph.subject.commitSha, "1".repeat(40));
+      assert.equal(graph.nodes.some(node => node.type === "ci_run"), !limited);
+      if (limited) assert.ok(!graph.summary.assertionResults.some(a => a.assertionId === "ci.commit_binding" && a.verdict === "VERIFIED"));
+    }
+  } finally {
+    restore();
+  }
+});

@@ -496,14 +496,14 @@ function unavailableGithubStatus(defaultBranch, reason) {
   };
 }
 
-async function loadGithubStatus(repository, defaultBranch, branchInfo, ctx, env) {
+async function loadGithubStatus(repository, defaultBranch, branchInfo, ctx, env, { workflowsOnly = false } = {}) {
   const encodedBranch = encodeURIComponent(defaultBranch);
   const headCommitSha = branchInfo.commit.sha;
   const fresh = (path) => optionalGithubApi(path, ctx, env, { fresh: true });
   const [workflowResult, checksResult, statusResult] = await Promise.all([
     fresh(`/repos/${repository.fullName}/actions/runs?branch=${encodedBranch}&head_sha=${headCommitSha}&per_page=20&exclude_pull_requests=true`),
-    fresh(`/repos/${repository.fullName}/commits/${headCommitSha}/check-runs?per_page=100`),
-    fresh(`/repos/${repository.fullName}/commits/${headCommitSha}/status?per_page=100`),
+    workflowsOnly ? { available: false, reason: "not_requested" } : fresh(`/repos/${repository.fullName}/commits/${headCommitSha}/check-runs?per_page=100`),
+    workflowsOnly ? { available: false, reason: "not_requested" } : fresh(`/repos/${repository.fullName}/commits/${headCommitSha}/status?per_page=100`),
   ]);
 
   const workflowRuns = Array.isArray(workflowResult.value?.workflow_runs)
@@ -575,7 +575,26 @@ async function loadGithubStatus(repository, defaultBranch, branchInfo, ctx, env)
   };
 }
 
-export async function loadRepositorySnapshot(input, env = {}, ctx = {}, { mapOnly = false } = {}) {
+function repositoryDetails(repository, metadata, branch, ref, headTreeSha) {
+  return {
+    owner: repository.owner,
+    name: repository.repo,
+    fullName: metadata.full_name,
+    providerRepositoryId: metadata.id === undefined || metadata.id === null ? null : String(metadata.id),
+    htmlUrl: metadata.html_url,
+    description: metadata.description,
+    defaultBranch: branch,
+    headTreeSha: headTreeSha,
+    visibility: metadata.visibility,
+    archived: Boolean(metadata.archived),
+    fork: Boolean(metadata.fork),
+    pushedAt: metadata.pushed_at,
+    license: metadata.license?.spdx_id || null,
+    headCommitSha: ref,
+  };
+}
+
+export async function loadRepositorySnapshot(input, env = {}, ctx = {}, { mapOnly = false, evidenceOnly = false } = {}) {
   const repository = parseRepository(input);
   let metadata;
   let treePayload;
@@ -593,6 +612,15 @@ export async function loadRepositorySnapshot(input, env = {}, ctx = {}, { mapOnl
     // The trees endpoint can echo a commit SHA if a commit was supplied. Request the actual tree ID.
     const expectedTree = branchInfo.commit.commit?.tree?.sha;
     if (!/^[0-9a-f]{40}$/i.test(expectedTree)) throw new Error("Unable to resolve the commit tree");
+    // Evidence graphs use identity, the current head and workflow runs only.
+    // A later tree quota failure must not discard already verified metadata.
+    if (evidenceOnly) {
+      const branch = metadata.default_branch;
+      return {
+        repository: repositoryDetails(repository, metadata, branch, ref, expectedTree),
+        githubStatus: await loadGithubStatus(repository, branch, branchInfo, ctx, env, { workflowsOnly: true }),
+      };
+    }
     treePayload = await githubApi(`/repos/${repository.fullName}/git/trees/${expectedTree}?recursive=1`, ctx, env);
     if (!Array.isArray(treePayload.tree) || expectedTree !== treePayload.sha) {
       throw new Error("Unable to verify the repository tree for this commit");
@@ -621,22 +649,7 @@ export async function loadRepositorySnapshot(input, env = {}, ctx = {}, { mapOnl
     unread.push("package.json");
   }
   return {
-    repository: {
-      owner: repository.owner,
-      name: repository.repo,
-      fullName: metadata.full_name,
-      providerRepositoryId: metadata.id === undefined || metadata.id === null ? null : String(metadata.id),
-      htmlUrl: metadata.html_url,
-      description: metadata.description,
-      defaultBranch: branch,
-      headTreeSha: treePayload.sha || null,
-      visibility: metadata.visibility,
-      archived: Boolean(metadata.archived),
-      fork: Boolean(metadata.fork),
-      pushedAt: metadata.pushed_at,
-      license: metadata.license?.spdx_id || null,
-      headCommitSha: ref,
-    },
+    repository: repositoryDetails(repository, metadata, branch, ref, treePayload.sha || null),
     tree,
     files,
     capabilityFiles: migrationCapability ? { migrations: migrationCapability.files } : {},
