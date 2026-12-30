@@ -322,7 +322,7 @@ test("snapshot keeps verified identity under file-tree and optional workflow rat
         params: { name: "opstruth_snapshot_evidence", arguments: { repository_url: "Example/project" } },
       }, new Request("https://example.test/mcp", { method: "POST" }), {}, {});
       const graph = response.result.structuredContent;
-      assert.deepEqual(seen, ["/repos/Example/project", "/repos/Example/project/branches/main", "/repos/Example/project/actions/runs"]);
+      assert.deepEqual(seen, ["/repos/Example/project", "/repos/Example/project/branches/main", "/repos/Example/project/actions/runs", "/repos/Example/project/rules/branches/main"]);
       assert.ok(graph.subject.repositoryId);
       assert.equal(graph.subject.commitSha, "1".repeat(40));
       assert.equal(graph.nodes.some(node => node.type === "ci_run"), !limited);

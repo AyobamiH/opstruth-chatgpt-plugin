@@ -221,12 +221,19 @@ function evaluateRequirement(requirement, evidence) {
       : result(requirement, "CONTRADICTED", "The exact comparison exceeds the sealed file boundary.", [ref], { changedFiles: changed.length, disallowed });
   }
   if (requirement.kind === "github_checks_pass") {
+    if (evidence.checks.complete === false) {
+      return result(requirement, "UNPROVEN", "CI evidence was incomplete or did not match the sealed commit.",
+        [commitRef], null, "github_checks_unavailable");
+    }
     const available = [
       ...evidence.checks.checkRuns.map((item) => ({ name: item.name, state: item.status === "completed" ? item.conclusion : item.status, ref: item.htmlUrl })),
       ...evidence.checks.contexts.map((item) => ({ name: item.name, state: item.state, ref: item.targetUrl })),
     ];
     const selected = requirement.requiredNames.length
-      ? requirement.requiredNames.map((name) => available.find((item) => item.name === name) || { name, state: "missing", ref: null })
+      ? [...new Set(requirement.requiredNames)].flatMap((name) => {
+        const matches = available.filter((item) => item.name === name);
+        return matches.length ? matches : [{ name, state: "missing", ref: null }];
+      })
       : available;
     const refs = selected.map((item) => item.ref).filter(Boolean);
     const observed = selected.map(({ name, state }) => ({ name, state }));
