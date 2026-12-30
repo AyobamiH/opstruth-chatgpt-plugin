@@ -1,3 +1,4 @@
+import { blockedExecutions } from "./workflow-execution.js";
 import { checkPageProblem, requiredContexts, evaluateContexts } from "./ruleset-checks.js";
 import { bounded, unique } from "./utils.js";
 import { PLUGIN_VERSION } from "./version.js";
@@ -575,9 +576,14 @@ async function loadGithubStatus(repository, defaultBranch, branchInfo, ctx, env,
   const rulesetChecks = readRules && required?.length !== 0
     ? evaluateContexts(headCommitSha, required, checksResult.value, statusResult.value) : null;
 
+  const blocked = await blockedExecutions({
+    workflows: workflowResult.value, checks: checksResult.value, ruleset: rulesetChecks,
+    head: headCommitSha, prefix, read: fresh,
+  });
   const workflowRuns = Array.isArray(workflowResult.value?.workflow_runs)
     ? workflowResult.value.workflow_runs.slice(0, 20).map((run) => ({
       id: run.id,
+      ...(blocked.has(run.id) ? { executionBlock: blocked.get(run.id) } : {}),
       name: run.name || run.display_title || "Unnamed workflow",
       event: run.event || null,
       status: run.status || null,

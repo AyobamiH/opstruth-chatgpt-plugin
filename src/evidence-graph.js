@@ -259,6 +259,9 @@ export async function buildEvidenceGraph({ repositorySnapshot, deploymentReport 
   }
 
   const runs = repositorySnapshot.githubStatus?.workflowRuns?.latest || [];
+  // An earlier failed run on the same head must not disappear behind a
+  // successful or skipped sibling. Keep the raw conclusions in the graph.
+  const failureIndex = runs.findIndex(run => run.status === "completed" && run.conclusion === "failure");
   for (const [index, run] of runs.slice(0, 20).entries()) {
     const ciNode = await evidenceNode({
       id: nodeId("ci_run", repositoryIdentity || repository.fullName, run.id),
@@ -271,11 +274,12 @@ export async function buildEvidenceGraph({ repositorySnapshot, deploymentReport 
       status: run.status === "completed" ? "OBSERVED" : "CLAIMED",
       attributes: {
         name: run.name, status: run.status, conclusion: run.conclusion, headCommitSha: run.headSha,
-        currentRelease: index === 0, runNumber: run.runNumber, startedAt: run.startedAt, updatedAt: run.updatedAt,
+        ...(run.executionBlock ? { executionBlock: run.executionBlock } : {}),
+        currentRelease: index === Math.max(0, failureIndex), runNumber: run.runNumber, startedAt: run.startedAt, updatedAt: run.updatedAt,
       },
     });
     nodes.push(ciNode);
-    if (commitNode && run.headSha === commitSha) {
+    if (commitNode && run.headSha === commitSha && !run.executionBlock && run.conclusion !== "skipped") {
       edges.push(await evidenceEdge({
         id: edgeId("tested_by", commitNode.id, ciNode.id), from: commitNode.id, to: ciNode.id, type: "tested_by",
         source: source("github-public-api"), observedAt: time, basis: "observed", evidenceNodeIds: [commitNode.id, ciNode.id],
@@ -398,8 +402,15 @@ export async function buildEvidenceGraph({ repositorySnapshot, deploymentReport 
   }
   const currentCi = matching(nodes, "ci_run").find((node) => node.attributes?.currentRelease === true);
   if (currentCi) {
-    if (currentCi.attributes.headCommitSha !== commitSha) assertions.push(assertion("ci.commit_binding", "CONTRADICTED", "The latest CI run is not bound to the observed head commit.", [commitNode?.id, currentCi.id].filter(Boolean), commitSha, currentCi.attributes.headCommitSha));
+    if (currentCi.attributes.headCommitSha !== commitSha) assertions.push(assertion("ci.commit_binding", "CONTRADICTED", "The assessed CI run is not bound to the observed head commit.", [commitNode?.id, currentCi.id].filter(Boolean), commitSha, currentCi.attributes.headCommitSha));
     else if (currentCi.attributes.status !== "completed") assertions.push(assertion("ci.commit_binding", "UNPROVEN", "The current commit CI run has not completed.", [currentCi.id], "completed", currentCi.attributes.status));
+    else if (currentCi.attributes.executionBlock?.reason === "github_billing_block" && checks?.verdict === "VERIFIED"
+      && checks.head === commitSha && repositoryIdentity) {
+      const blocked = matching(nodes, "ci_run").filter(node => node.attributes.executionBlock);
+      assertions.push(assertion("ci.commit_binding", "UNPROVEN",
+        "GitHub blocked hosted jobs before execution for billing. No test steps ran in those jobs. Required ruleset checks passed independently.",
+        [branchNode.id, ...blocked.map(node => node.id)], "completed hosted CI", "blocked_before_execution"));
+    }
     else if (currentCi.attributes.conclusion !== "success") assertions.push(assertion("ci.commit_binding", "CONTRADICTED", "The current commit CI run did not succeed.", [currentCi.id], "success", currentCi.attributes.conclusion));
     else assertions.push(assertion("ci.commit_binding", "VERIFIED", "The latest completed successful CI run is bound to the observed head commit.", [commitNode?.id, currentCi.id].filter(Boolean), commitSha, currentCi.attributes.headCommitSha));
   } else {
