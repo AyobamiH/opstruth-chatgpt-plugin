@@ -72,15 +72,35 @@ function githubHeaders() {
   };
 }
 
+// Honour all provider lower bounds. Never shorten a long wait into an immediate retry.
+function publicRetrySeconds(headers) {
+  const now = Date.now();
+  const raw = headers.get("retry-after");
+  const reset = headers.get("x-ratelimit-reset");
+  const waits = [];
+  if (raw !== null) {
+    const delay = /^\d+$/.test(raw) ? Number(raw) : Math.ceil((Date.parse(raw) - now) / 1000);
+    if (!Number.isSafeInteger(delay) || delay < 0) return null;
+    waits.push(delay);
+  }
+  if (headers.get("x-ratelimit-remaining") === "0" && reset !== null) {
+    if (!/^\d+$/.test(reset) || !Number.isSafeInteger(Number(reset))) return null;
+    waits.push(Math.ceil(Number(reset) - now / 1000));
+  }
+  return waits.length ? Math.max(1, ...waits) : null;
+}
+
 async function githubApi(path, ctx, env = {}, options = {}) {
   const headers = githubHeaders();
   const request = new Request(`https://api.github.com${path}`, { headers, redirect: options.redirect ?? "follow" });
   const response = options.fresh ? await fetch(request) : await cachedFetch(request, ctx);
   if (!response.ok) {
     if (response.status === 404) throw Object.assign(new Error("Repository was not found or is not public"), { code: "REPOSITORY_UNAVAILABLE" });
-    if (response.status === 429 || (response.status === 403 && response.headers.get("x-ratelimit-remaining") === "0")) {
+    if (response.status === 429 || (response.status === 403 && (response.headers.get("x-ratelimit-remaining") === "0" || response.headers.has("retry-after")))) {
       const error = new Error("GitHub public rate limit reached");
       error.code = "GITHUB_RATE_LIMIT";
+      error.retryAfterSeconds = publicRetrySeconds(response.headers);
+      await response.body?.cancel().catch(() => {});
       throw error;
     }
     throw new Error(`GitHub request failed with status ${response.status}`);
@@ -294,6 +314,45 @@ async function readBounded(stream, limit, label) {
     offset += chunk.byteLength;
   }
   return bytes;
+}
+
+// GitHub's public repository root includes server-generated route data.
+// Accept only one unambiguous payload. Never parse README text as evidence.
+async function publicPageIdentity(repository, metadata) {
+  const response = await fetch(new Request(repository.htmlUrl, {
+    redirect: "manual", cache: "no-store", signal: AbortSignal.timeout(6000),
+    headers: { accept: "text/html", "user-agent": `opstruth-chatgpt-plugin/${PLUGIN_VERSION}` },
+  }));
+  if (response.status !== 200 || !/^text\/html(?:;|$)/i.test(response.headers.get("content-type") || "")) return null;
+  const html = decoder.decode(await readBounded(response.body, 4 * 1024 * 1024, "GitHub repository page"));
+  const tag = '<script type="application/json" data-target="react-app.embeddedData">';
+  const start = html.indexOf(tag);
+  if (start < 0 || start !== html.lastIndexOf(tag)) return null;
+  const end = html.indexOf("</script>", start);
+  if (end < 0) return null;
+  const payload = JSON.parse(html.slice(start + tag.length, end)).payload;
+  const layout = payload?.codeViewLayoutRoute;
+  const repo = layout?.repo;
+  const ref = payload?.codeViewRepoRoute?.refInfo;
+  if (!Number.isSafeInteger(repo?.id) || repo.id < 1 || repo.public !== true || repo.private !== false
+    || repo.isEmpty !== false || typeof repo.isFork !== "boolean" || typeof repo.isArchived !== "boolean"
+    || typeof repo.ownerLogin !== "string" || typeof repo.name !== "string"
+    || repo.ownerLogin.toLowerCase() !== repository.owner.toLowerCase()
+    || repo.name.toLowerCase() !== repository.repo.toLowerCase()
+    || typeof repo.defaultBranch !== "string" || !repo.defaultBranch || ref?.refType !== "branch"
+    || ref.name !== repo.defaultBranch || layout.refInfo?.name !== ref.name
+    || typeof ref.currentOid !== "string" || !/^[a-f0-9]{40}$/.test(ref.currentOid)
+    || layout.refInfo.currentOid !== ref.currentOid
+    || (metadata && (String(metadata.id) !== String(repo.id) || metadata.default_branch !== ref.name))) return null;
+  const source = "github-public-repository-page";
+  return {
+    repository: {
+      fullName: repo.ownerLogin + "/" + repo.name, providerRepositoryId: String(repo.id),
+      htmlUrl: repository.htmlUrl, defaultBranch: ref.name, headCommitSha: ref.currentOid,
+      archived: repo.isArchived, fork: repo.isFork, visibility: "public", metadataSource: source,
+    },
+    githubStatus: { ...unavailableGithubStatus(ref.name, "rate_limited"), source },
+  };
 }
 
 async function loadArchiveSnapshot(repository, ctx) {
@@ -627,6 +686,10 @@ export async function loadRepositorySnapshot(input, env = {}, ctx = {}, { mapOnl
     }
   } catch (error) {
     if (error?.code === "GITHUB_RATE_LIMIT") {
+      if (evidenceOnly) {
+        const page = await publicPageIdentity(repository, metadata).catch(() => null);
+        if (page) return page;
+      }
       const snapshot = await loadArchiveSnapshot(repository, ctx);
       snapshot.githubStatus = unavailableGithubStatus(snapshot.repository.defaultBranch, "rate_limited");
       return snapshot;
@@ -799,7 +862,17 @@ export async function loadCustomerPullEvidence(handoff, ctx) {
     || unsafeToRead(path) || boundary?.max !== 1 || boundary.allowedPaths.length !== 1 || boundary.allowedPaths[0] !== path) {
     throw new Error("donestate_public_pull_scope_invalid");
   }
-  const read = (suffix) => githubApi(`/repos/${fullName}/${suffix}`, ctx, {}, { fresh: true, redirect: "manual" });
+  // One retry budget across the entire handoff, including the final mutable PR check.
+  let retried = false;
+  const read = async (suffix) => {
+    const get = () => githubApi(`/repos/${fullName}/${suffix}`, ctx, {}, { fresh: true, redirect: "manual" });
+    try { return await get(); } catch (error) {
+      if (retried || error?.code !== "GITHUB_RATE_LIMIT" || !(error.retryAfterSeconds > 0 && error.retryAfterSeconds <= 2)) throw error;
+      retried = true;
+      await new Promise(resolve => setTimeout(resolve, error.retryAfterSeconds * 1000));
+      return get();
+    }
+  };
   const initial = await read(`pulls/${pullRequestNumber}`);
   const repo = initial?.base?.repo;
   const samePublicRepository = (candidate) => candidate?.full_name === fullName && candidate.id === repo.id

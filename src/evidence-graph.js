@@ -253,7 +253,7 @@ export async function buildEvidenceGraph({ repositorySnapshot, deploymentReport 
     nodes.push(commitNode);
     edges.push(await evidenceEdge({
       id: edgeId("contains", branchNode.id, commitNode.id), from: branchNode.id, to: commitNode.id, type: "contains",
-      source: source("github-public-api"), observedAt: time, basis: "observed", evidenceNodeIds: [branchNode.id, commitNode.id],
+      source: source(repository.metadataSource || "github-public-api"), observedAt: time, basis: "observed", evidenceNodeIds: [branchNode.id, commitNode.id],
     }));
   }
 
