@@ -462,3 +462,40 @@ test("the author cannot switch from owner to App during verification", async (t)
   customerMock(t, undefined, undefined, pr => { pr.user = { ...doneStateBot }; });
   await assert.rejects(verifyDoneStateHandoff(await publicHandoff(), testSigningEnv()), /response did not match/);
 });
+
+test("one short quota wait recovers the same DoneState read and retains the final PR check", async t => {
+  const calls = customerMock(t);
+  const fetchFixture = globalThis.fetch;
+  let attempts = 0;
+  t.mock.method(globalThis, "fetch", async request => {
+    if (++attempts === 4) return new Response(null, { status: 429, headers: { "retry-after": "1" } });
+    return fetchFixture(request);
+  });
+  const result = await verifyDoneStateHandoff(await publicHandoff(), testSigningEnv());
+  assert.equal(attempts, 9);
+  assert.equal(calls.length, 8);
+  assert.equal(calls[0], calls.at(-1));
+  assert.equal(result.report.decision, "verified");
+  assert.equal(await signatureValid(result.attestation), true);
+});
+
+test("a long quota reset blocks the sealed handoff without retry or attestation", async t => {
+  const { handleRpc } = await import("../src/worker.js");
+  let count = 0;
+  t.mock.method(globalThis, "fetch", async () => {
+    count++;
+    return new Response(null, { status: 403, headers: {
+      "retry-after": "1", "x-ratelimit-remaining": "0",
+      "x-ratelimit-reset": String(Math.ceil(Date.now() / 1000) + 120),
+    } });
+  });
+  const { result } = await handleRpc({ jsonrpc: "2.0", id: 9, method: "tools/call",
+    params: { name: "opstruth_attest_donestate_handoff", arguments: { handoff: await publicHandoff() } },
+  }, new Request("https://example.test/mcp"), testSigningEnv(), {});
+  assert.equal(count, 1);
+  assert.equal(result.isError, true);
+  assert.equal(result.structuredContent.limitation, "rate_limited");
+  assert.ok(result.structuredContent.retryAfterSeconds >= 119);
+  assert.match(result.structuredContent.nextSafeStep, /same sealed handoff/);
+  assert.equal(result.structuredContent.attestation, undefined);
+});
