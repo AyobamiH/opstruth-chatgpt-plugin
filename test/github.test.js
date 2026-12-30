@@ -259,3 +259,32 @@ test("public reads bind the actual bytes to the selected tree before decoding", 
     restore();
   }
 });
+
+test("rate-limited graph identity requires a single public GitHub route and matching heads", async () => {
+  const restore = installRateLimitedGithubFetchMock();
+  const fallback = globalThis.fetch;
+  const refInfo = { name: "main", refType: "branch", currentOid: "1".repeat(40) };
+  const repo = { name: "project", ownerLogin: "Example", id: 42, public: true, private: false, isEmpty: false, isFork: false, isArchived: false, defaultBranch: "main" };
+  const page = (changes, ref = refInfo) => {
+    const payload = { codeViewRepoRoute: { refInfo }, codeViewLayoutRoute: { repo: { ...repo, ...changes }, refInfo: ref } };
+    return '<script type="application/json" data-target="react-app.embeddedData">' + JSON.stringify({ payload }) + '</script>';
+  };
+  try {
+    for (const body of [page({}), page({ ownerLogin: "Another" }), page({ private: true }), page({ id: 0 }),
+      page({ defaultBranch: "other" }), page({}, { ...refInfo, currentOid: "2".repeat(40) }), page({}) + page({}), "unavailable"]) {
+      globalThis.fetch = async request => {
+        if (request.url !== "https://github.com/Example/project") return fallback(request);
+        assert.equal(request.redirect, "manual");
+        assert.equal(request.headers.has("authorization"), false);
+        return new Response(body, { headers: { "content-type": "text/html" } });
+      };
+      const result = await loadRepositorySnapshot("Example/project", {}, {}, { evidenceOnly: true });
+      assert.equal(result.repository.providerRepositoryId, body === page({}) ? "42" : null);
+      assert.equal(result.githubStatus.workflowRuns.available, false);
+      if (body === page({})) {
+        assert.equal(result.repository.headCommitSha, refInfo.currentOid);
+        assert.equal(result.githubStatus.source, "github-public-repository-page");
+      }
+    }
+  } finally { restore(); }
+});

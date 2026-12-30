@@ -50,7 +50,12 @@ async function handleRpc(payload, request, env, ctx, options = {}) {
       return response;
     } catch (error) {
       recordToolEvent(env, ctx, request, { tool: params.name, outcome: "error", status: 200, latencyMs: Date.now() - started, errorCategory: classifyToolError(error) });
-      const nextSafeStep = params.name === "opstruth_compare_snapshots" && error?.message === "evidence_graph_subject_incompatible"
+      const limited = params.name === "opstruth_attest_donestate_handoff"
+        && ["GITHUB_RATE_LIMIT", "GITHUB_APP_RATE_LIMIT"].includes(error?.code);
+      const wait = limited && Number.isSafeInteger(error.retryAfterSeconds) && error.retryAfterSeconds > 0 ? error.retryAfterSeconds : null;
+      const nextSafeStep = limited
+        ? `GitHub rate limited verification. Retry the same sealed handoff ${wait ? "after at least " + wait + " seconds" : "after the GitHub quota resets"}. Do not rerun the job or create another pull request. No attestation was issued.`
+        : params.name === "opstruth_compare_snapshots" && error?.message === "evidence_graph_subject_incompatible"
         ? "Check both repository IDs. If GitHub metadata is missing, keep the trusted baseline and retry the incomplete observation. Never compare different repository IDs."
         : params.name === "opstruth_inspect_repository" || params.name === "opstruth_audit_repository"
         ? "Check the public GitHub root (owner/name). Remove any branch, file or PR path. Never send credentials. If rate limited, wait for GitHub to reset the limit."
@@ -58,7 +63,7 @@ async function handleRpc(payload, request, env, ctx, options = {}) {
       return rpcResult(id, {
         isError: true,
         content: [{ type: "text", text: `OpsTruth could not complete the read-only check: ${asErrorMessage(error)}${nextSafeStep ? " " + nextSafeStep : ""}` }],
-        structuredContent: { status: "blocked", error: asErrorMessage(error), changedState: false, ...(nextSafeStep ? { nextSafeStep } : {}) },
+        structuredContent: { status: "blocked", error: asErrorMessage(error), changedState: false, ...(limited ? { limitation: "rate_limited", retryAfterSeconds: wait } : {}), ...(nextSafeStep ? { nextSafeStep } : {}) },
       });
     }
   }
