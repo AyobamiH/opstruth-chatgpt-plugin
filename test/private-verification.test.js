@@ -111,10 +111,10 @@ function installFetchMock(
     if (url.hostname === "api.github.com" && url.pathname === `/repos/Example/project/commits/${HEAD}/check-runs`) {
       const state = checkStates[Math.min(checkRequest, checkStates.length - 1)];
       checkRequest += 1;
-      return Response.json({ total_count: 1, check_runs: [{ name: "CI", ...state, html_url: "https://github.com/Example/project/actions/runs/1" }] });
+      return Response.json({ total_count: 1, check_runs: [{ name: "CI", head_sha: HEAD, ...state, html_url: "https://github.com/Example/project/actions/runs/1" }] });
     }
     if (url.hostname === "api.github.com" && url.pathname === `/repos/Example/project/commits/${HEAD}/status`) {
-      return Response.json({ state: "success", statuses: [] });
+      return Response.json({ sha: HEAD, total_count: 0, state: "success", statuses: [] });
     }
     if (url.hostname === "api.github.com" && url.pathname === "/repos/Example/project/contents/README.md") {
       assert.equal(url.searchParams.get("ref"), HEAD);

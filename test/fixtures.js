@@ -77,6 +77,7 @@ export function installGithubFetchMock() {
           ? { ...entry, ...fixtureBlob(fileBodies[entry.path]) } : entry),
       });
     }
+    if (url.hostname === "api.github.com" && url.pathname.endsWith("/rules/branches/main")) return Response.json([]);
     if (url.hostname === "api.github.com" && url.pathname.endsWith("/branches/main")) {
       return Response.json({ name: "main", protected: true, commit: { sha: "1".repeat(40), commit: { tree: { sha: repositoryTree.sha } } } });
     }

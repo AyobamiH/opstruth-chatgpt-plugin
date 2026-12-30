@@ -1,3 +1,4 @@
+import { checkPageProblem, requiredContexts, evaluateContexts } from "./ruleset-checks.js";
 import { bounded, unique } from "./utils.js";
 import { PLUGIN_VERSION } from "./version.js";
 import { createGithubAppClient } from "./github-app.js";
@@ -555,15 +556,24 @@ function unavailableGithubStatus(defaultBranch, reason) {
   };
 }
 
-async function loadGithubStatus(repository, defaultBranch, branchInfo, ctx, env, { workflowsOnly = false } = {}) {
+async function loadGithubStatus(repository, defaultBranch, branchInfo, ctx, env, { evidenceOnly = false } = {}) {
   const encodedBranch = encodeURIComponent(defaultBranch);
   const headCommitSha = branchInfo.commit.sha;
   const fresh = (path) => optionalGithubApi(path, ctx, env, { fresh: true });
+  const prefix = `/repos/${repository.fullName}`;
+  const readRules = evidenceOnly && branchInfo.protected === true;
+  const workflow = fresh(`${prefix}/actions/runs?branch=${encodedBranch}&head_sha=${headCommitSha}&per_page=20&exclude_pull_requests=true`);
+  const rules = readRules ? await fresh(`${prefix}/rules/branches/${encodedBranch}`) : null;
+  const required = requiredContexts(rules?.value);
+  const skip = evidenceOnly && !required?.length;
+  const omitted = { available: false, reason: "not_requested" };
   const [workflowResult, checksResult, statusResult] = await Promise.all([
-    fresh(`/repos/${repository.fullName}/actions/runs?branch=${encodedBranch}&head_sha=${headCommitSha}&per_page=20&exclude_pull_requests=true`),
-    workflowsOnly ? { available: false, reason: "not_requested" } : fresh(`/repos/${repository.fullName}/commits/${headCommitSha}/check-runs?per_page=100`),
-    workflowsOnly ? { available: false, reason: "not_requested" } : fresh(`/repos/${repository.fullName}/commits/${headCommitSha}/status?per_page=100`),
+    workflow,
+    skip ? omitted : fresh(`${prefix}/commits/${headCommitSha}/check-runs?per_page=100`),
+    skip ? omitted : fresh(`${prefix}/commits/${headCommitSha}/status?per_page=100`),
   ]);
+  const rulesetChecks = readRules && required?.length !== 0
+    ? evaluateContexts(headCommitSha, required, checksResult.value, statusResult.value) : null;
 
   const workflowRuns = Array.isArray(workflowResult.value?.workflow_runs)
     ? workflowResult.value.workflow_runs.slice(0, 20).map((run) => ({
@@ -580,7 +590,7 @@ async function loadGithubStatus(repository, defaultBranch, branchInfo, ctx, env,
     }))
     : [];
   const checkRuns = Array.isArray(checksResult.value?.check_runs)
-    ? checksResult.value.check_runs.slice(0, 100).map((run) => ({
+    ? checksResult.value.check_runs.slice(0, 100).map((item) => item ?? {}).map((run) => ({
       id: run.id,
       name: run.name || "Unnamed check",
       headSha: run.head_sha ?? null,
@@ -592,7 +602,7 @@ async function loadGithubStatus(repository, defaultBranch, branchInfo, ctx, env,
     }))
     : [];
   const contexts = Array.isArray(statusResult.value?.statuses)
-    ? statusResult.value.statuses.slice(0, 100).map((status) => ({
+    ? statusResult.value.statuses.slice(0, 100).map((item) => item ?? {}).map((status) => ({
       context: status.context || null,
       state: status.state || null,
       updatedAt: status.updated_at || status.created_at || null,
@@ -606,6 +616,7 @@ async function loadGithubStatus(repository, defaultBranch, branchInfo, ctx, env,
     reason: null,
     defaultBranch,
     headCommitSha,
+    ...(rulesetChecks ? { rulesetChecks } : {}),
     branchProtection: {
       available: protectionObserved,
       protected: protectionObserved ? branchInfo.protected : null,
@@ -671,13 +682,13 @@ export async function loadRepositorySnapshot(input, env = {}, ctx = {}, { mapOnl
     // The trees endpoint can echo a commit SHA if a commit was supplied. Request the actual tree ID.
     const expectedTree = branchInfo.commit.commit?.tree?.sha;
     if (!/^[0-9a-f]{40}$/i.test(expectedTree)) throw new Error("Unable to resolve the commit tree");
-    // Evidence graphs use identity, the current head and workflow runs only.
+    // Evidence graphs read identity, head, workflows and applicable ruleset checks without the file tree.
     // A later tree quota failure must not discard already verified metadata.
     if (evidenceOnly) {
       const branch = metadata.default_branch;
       return {
         repository: repositoryDetails(repository, metadata, branch, ref, expectedTree),
-        githubStatus: await loadGithubStatus(repository, branch, branchInfo, ctx, env, { workflowsOnly: true }),
+        githubStatus: await loadGithubStatus(repository, branch, branchInfo, ctx, env, { evidenceOnly: true }),
       };
     }
     treePayload = await githubApi(`/repos/${repository.fullName}/git/trees/${expectedTree}?recursive=1`, ctx, env);
@@ -1008,7 +1019,7 @@ export async function loadCommitVerificationEvidence({ repository: input, baseSh
     }))
     : [];
   const checkRuns = Array.isArray(checksResult.value?.check_runs)
-    ? checksResult.value.check_runs.slice(0, 100).map((run) => ({
+    ? checksResult.value.check_runs.slice(0, 100).map((item) => item ?? {}).map((run) => ({
       name: run.name || "Unnamed check",
       status: run.status || null,
       conclusion: run.conclusion || null,
@@ -1016,7 +1027,7 @@ export async function loadCommitVerificationEvidence({ repository: input, baseSh
     }))
     : [];
   const contexts = Array.isArray(statusResult.value?.statuses)
-    ? statusResult.value.statuses.slice(0, 100).map((status) => ({
+    ? statusResult.value.statuses.slice(0, 100).map((item) => item ?? {}).map((status) => ({
       name: status.context || "Unnamed status",
       state: status.state || null,
       targetUrl: status.target_url || null,
@@ -1058,6 +1069,8 @@ export async function loadCommitVerificationEvidence({ repository: input, baseSh
       available: checksResult.available || statusResult.available,
       checkRuns,
       contexts,
+      // A partial page can hide a second check with the same required name.
+      complete: !checkPageProblem(headSha, checksResult.value, statusResult.value),
       combinedState: statusResult.value?.state || null,
       reason: checksResult.reason || statusResult.reason,
     },

@@ -198,3 +198,59 @@ test("deterministic contradiction rules preserve all conflict classes", () => {
     "superseded_claim_presented_current",
   ]);
 });
+
+test("signed ruleset results retain independent Actions outcomes and release scope", async () => {
+  const restore = installGithubFetchMock();
+  const fixture = globalThis.fetch;
+  const head = "1".repeat(40);
+  const required = [{ context: "verify", integration_id: 85455 }, { context: "ci" }];
+  const run = { id: 201, app: { id: 85455 }, name: "verify", status: "completed", conclusion: "success", head_sha: head };
+  const check = { total_count: 1, check_runs: [run] };
+  const ok = { context: "ci", state: "success" };
+  const statuses = { sha: head, total_count: 1, statuses: [ok] };
+  const env = signingEnv();
+  try {
+    for (const [scenario, verdict, runs, combined] of [
+      ["success", "VERIFIED", check, statuses],
+      ["wrong app", "UNPROVEN", { ...check, check_runs: [{ ...run, app: { id: 9 } }] }, statuses],
+      ["wrong run commit", "UNPROVEN", { ...check, check_runs: [{ ...run, head_sha: "2".repeat(40) }] }, statuses],
+      ["wrong status commit", "UNPROVEN", check, { ...statuses, sha: "2".repeat(40) }],
+      ["partial checks", "UNPROVEN", { ...check, total_count: 2 }, statuses],
+      ["partial statuses", "UNPROVEN", check, { ...statuses, total_count: 2 }],
+      ["missing context", "UNPROVEN", check, { ...statuses, total_count: 0, statuses: [] }],
+      ["pending", "UNPROVEN", check, { ...statuses, statuses: [{ ...ok, state: "pending" }] }],
+      ["quota", "UNPROVEN", null, statuses],
+      ["rules quota", "UNPROVEN", null, null],
+      ["duplicate", "CONTRADICTED", check, { ...statuses, total_count: 2, statuses: [ok, { ...ok, state: "failure" }] }],
+      ["other order", "CONTRADICTED", { total_count: 2, check_runs: [{ ...run, conclusion: "failure" }, run] }, statuses],
+    ]) {
+      globalThis.fetch = async request => {
+        const path = new URL(request.url).pathname;
+        if (path.endsWith("/rules/branches/main")) {
+          if (scenario === "rules quota") return new Response("", { status: 429 });
+          return Response.json([{ type: "required_status_checks", parameters: { required_status_checks: required } }]);
+        }
+        if (path.endsWith("/actions/runs")) {
+          const body = await (await fixture(request)).json();
+          body.workflow_runs[0].conclusion = "failure";
+          return Response.json(body);
+        }
+        if (path.endsWith("/commits/" + head + "/check-runs")) return runs ? Response.json(runs) : new Response("", { status: 429 });
+        if (path.endsWith("/commits/" + head + "/status")) return Response.json(combined);
+        return fixture(request);
+      };
+      const repositorySnapshot = await loadRepositorySnapshot("Example/project", {}, {}, { evidenceOnly: true });
+      const graph = await buildEvidenceGraph({ repositorySnapshot, env });
+      const result = id => graph.summary.assertionResults.find(a => a.assertionId === id)?.verdict;
+      assert.equal(result("ci.ruleset_checks"), verdict, scenario);
+      assert.equal(result("ci.commit_binding"), "CONTRADICTED", scenario);
+      assert.equal(result("release.readiness"), "UNPROVEN", scenario);
+      assert.equal(graph.summary.verdict, "CONTRADICTED", scenario);
+      assert.deepEqual(validateAgainstSchema(graph, graphSchema), []);
+      const verified = await verifyEvidenceGraph(graph, { trustedSignerFingerprints: [graph.proof.signerFingerprint] });
+      assert.ok(verified.valid && verified.trusted && verified.signatureValid, scenario);
+    }
+  } finally {
+    restore();
+  }
+});
