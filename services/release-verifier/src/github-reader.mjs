@@ -36,12 +36,17 @@ class RecoveryProviderReadRefusal extends RecoveryReadRefusal {
 }
 function recoveryReadHeaders(config,subject,apiPath) {
   const token=config?.token,until=config?.until;
-  if(token===undefined&&until===undefined)return {};
+  if(config?.reader===undefined&&token===undefined&&until===undefined)return {};
   if(config.enabled!=="false"||config.recoveryEnabled!=="true"||
     subject.owner!=="AyobamiH"||subject.repository!=="agentproof-release-canary"||
     subject.ownerId!==47716486||subject.repositoryId!==1423718326||
     subject.releaseId!==416342082||subject.tagName!==RECOVERY_TAG||
     !RECOVERY_API_PATHS.has(apiPath))throw new RecoveryReadRefusal(true);
+  if(config.reader!==undefined){
+    if(typeof config.reader?.fetch!=="function"||token!==undefined||until!==undefined)
+      throw new RecoveryReadRefusal(true);
+    return {};
+  }
   const cutoff=typeof until==="string"&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(until)
     ?Date.parse(until):NaN;
   const remaining=cutoff-Date.now();
@@ -80,10 +85,12 @@ async function publicGet(url,accept,maxBytes,allowAssetRedirect=false,options={}
     required(next.protocol==="https:" && next.username==="" && next.password==="" && next.port==="" &&
       !next.hash && (hops===0 ? next.hostname==="api.github.com" || next.hostname==="github.com" :
       TRUSTED_DOWNLOAD_HOSTS.has(next.hostname)),"unsupported_download_host");
-    const authenticated=metadataHeaders.authorization!==undefined;
+    const authenticated=metadataHeaders.authorization!==undefined||options.appReader!==undefined;
     if(authenticated&&(!RECOVERY_API_PATHS.has(next.pathname)||next.origin!==API||
       next.search||allowAssetRedirect||hops!==0))throw new RecoveryReadRefusal(true);
-    const response=await fetcher(next.href,{method:"GET",redirect:"manual",cache:"no-store",signal,
+    const read=options.appReader?options.appReader.fetch.bind(options.appReader):fetcher;
+    const targetUrl=options.appReader?"https://opstruth.internal"+next.pathname:next.href;
+    const response=await read(targetUrl,{method:"GET",redirect:"manual",cache:"no-store",signal,
       headers:{"accept":accept,"user-agent":"opstruth-independent-release-verifier/1.0",
         "x-github-api-version":"2022-11-28",...metadataHeaders}});
     if([301,302,303,307,308].includes(response.status)){
@@ -102,7 +109,7 @@ async function publicGet(url,accept,maxBytes,allowAssetRedirect=false,options={}
           (numericHeader(response.headers,"x-ratelimit-remaining",1000000)===0||
             numericHeader(response.headers,"retry-after",9999999999)!==null))))
         throw new RecoveryProviderReadRefusal(next.pathname,response);
-      if(authenticated&&[401,403].includes(response.status))throw new RecoveryReadRefusal();
+      if(authenticated&&([401,403].includes(response.status)||(options.appReader&&response.status===503)))throw new RecoveryReadRefusal();
       required(false,"provider_not_available");
     }
     return readBytes(response,maxBytes,signal);
@@ -131,7 +138,8 @@ export class PublicReleaseReader {
   }
   async #metadata(apiPath){
     try{
-      return await jsonGet(apiPath,this.options,recoveryReadHeaders(this.#recoveryRead,this.subject,apiPath));
+      const options={...this.options,appReader:this.#recoveryRead?.reader};
+      return await jsonGet(apiPath,options,recoveryReadHeaders(this.#recoveryRead,this.subject,apiPath));
     }catch(error){
       // Preserve only fixed categories and allowlisted numeric retry hints across
       // the byte verifier's UNPROVEN result; never retain credentials or bodies.
@@ -181,10 +189,10 @@ export class PublicReleaseReader {
 }
 
 // Only the binding-only recovery path selects these private Worker settings.
-// No App key, credential broker, publisher token or caller credential is accepted.
+// Only a fixed metadata service binding is accepted. No App key enters this Worker.
 export function createRecoveryReleaseReader(subject,env,options={}){
   return new PublicReleaseReader(subject,options,Object.freeze({
-    enabled:env.ENABLED,recoveryEnabled:env.READBACK_RECOVERY_ENABLED,
+    reader:env.RECOVERY_APP_READER,enabled:env.ENABLED,recoveryEnabled:env.READBACK_RECOVERY_ENABLED,
     token:env.RECOVERY_GITHUB_READ_TOKEN,until:env.RECOVERY_GITHUB_READ_UNTIL,
   }));
 }

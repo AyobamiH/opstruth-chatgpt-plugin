@@ -147,3 +147,13 @@ No response body, arbitrary header or credential is retained. DoneState keeps it
 original deadline and honours these provider minimum waits; the reader makes no
 automatic retry or anonymous fallback. A 401 or 403 without quota evidence on an
 authenticated metadata read remains the distinct credential-availability refusal.
+
+### Private GitHub App metadata reader
+
+Bind RECOVERY_APP_READER only to the independently deployed opstruth-canary-reader
+service for historical recovery. Never combine it with the temporary token or
+cutoff. Existing unbound deployments retain their previous behaviour. A bound
+failure cannot fall back to public API calls. Ordinary traffic and public asset
+downloads stay unchanged. The reader holds its own App key, outside this Worker.
+Verify the selected repository, installation, role and deployment version before
+activation. Remove the binding at closure and revoke the installation if retired.
