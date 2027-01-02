@@ -1,3 +1,4 @@
+import { workerReleaseResponse } from "./worker-release.js";
 import { privateVerificationResponse } from "./private-verification.js";
 import { callTool, TOOL_DEFINITIONS } from "./tools.js";
 import { evidenceResource, EVIDENCE_UI_URI } from "./ui.js";
@@ -112,6 +113,7 @@ async function mcpResponse(request, env, ctx) {
 
 async function fetchHandler(request, env, ctx) {
   const url = new URL(request.url);
+  if (url.pathname === "/verify/donestate-worker/v1") return workerReleaseResponse(request, env);
   if (url.pathname === "/internal/donestate-private-verification") return privateVerificationResponse(request, env, ctx);
   if (url.pathname === "/mcp") return mcpResponse(request, env, ctx);
   if (url.pathname === "/feedback") {
