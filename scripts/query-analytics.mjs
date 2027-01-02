@@ -8,7 +8,7 @@ export function buildAnalyticsQueries(value = "7") {
 SELECT blob2 AS tool, blob3 AS outcome, blob4 AS client, blob5 AS version,
        blob6 AS verdict, blob7 AS ci_signal,
        blob8 AS deployment_signal, blob9 AS signing_signal,
-       blob10 AS error_category,
+       blob10 AS error_category, blob11 AS comparison_signal,
        SUM(_sample_interval) AS calls,
        SUM(_sample_interval * double1) / SUM(_sample_interval) AS avg_latency_ms,
        SUM(_sample_interval * double3) / SUM(_sample_interval) AS avg_evidence_count,
@@ -18,7 +18,7 @@ SELECT blob2 AS tool, blob3 AS outcome, blob4 AS client, blob5 AS version,
        SUM(if(double2 >= 200 AND double2 < 300, _sample_interval, 0)) AS transport_responses
 FROM opstruth_usage
 WHERE timestamp >= NOW() - INTERVAL '${days}' DAY AND blob1 = 'tool_call'
-GROUP BY tool, outcome, client, version, verdict, ci_signal, deployment_signal, signing_signal, error_category
+GROUP BY tool, outcome, client, version, verdict, ci_signal, deployment_signal, signing_signal, error_category, comparison_signal
 ORDER BY calls DESC
 FORMAT JSON
 `,
@@ -78,6 +78,7 @@ export async function main(env = process.env) {
   console.log(`OpsTruth bounded analytics for the last ${days} day(s)`);
   console.log("Sampling-weighted calls; outcome is tool success/error. HTTP 200 does not establish tool success.");
   console.log("Blank error categories are historical or unavailable. Do not infer a cause.");
+  console.log("Week signals count trusted comparisons at least seven days apart with a fresh second observation. Replays and shared evidence are possible. Blank means unclassified.");
   console.table(usageRows);
   console.log("Reason-coded feedback");
   console.table(feedbackRows);

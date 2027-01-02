@@ -323,7 +323,10 @@ export async function callTool(name, args = {}, env = {}, ctx = {}, options = {}
   if (REPOSITORY_HANDLERS.has(name)) {
     const snapshot = await loadRepositorySnapshot(args.repository_url, env, ctx, { mapOnly: name === "opstruth_inspect_repository" });
     const report = await withReceipt(await REPOSITORY_HANDLERS.get(name)(snapshot, args), env);
-    return textResult(report, summary(report));
+    const reminder = (name === "opstruth_inspect_repository" || name === "opstruth_audit_repository") && snapshot.repository.headCommitSha
+      ? " To check what changes at the next release, ask for a signed snapshot now (opstruth_snapshot_evidence). Keep the JSON and compare it with a fresh snapshot of the same scope after the release."
+      : "";
+    return textResult(report, summary(report) + reminder);
   }
   if (name === "opstruth_probe_deployment") {
     const report = await withReceipt(await probeDeployment(args), env);
@@ -379,7 +382,15 @@ export async function callTool(name, args = {}, env = {}, ctx = {}, options = {}
       comparedAt: observedAt,
       trustedSignerFingerprints: args.trusted_signer_fingerprints || [],
     });
-    return textResult(delta, `OpsTruth evidence delta: ${delta.verdictTransition.from} to ${delta.verdictTransition.to}. No state changed.`);
+    const oldHead = args.before.subject.commitSha;
+    const newHead = args.after.subject.commitSha;
+    const revision = oldHead && newHead
+      ? oldHead === newHead ? "Same commit." : `Commit ${oldHead.slice(0, 12)} to ${newHead.slice(0, 12)}.`
+      : "Commit comparison unavailable.";
+    const guidance = delta.newlyContradicted.length
+      ? " Investigate the new contradictions before relying on this change."
+      : " Review any missing evidence before a release decision.";
+    return textResult(delta, `OpsTruth evidence delta: ${delta.verdictTransition.from} to ${delta.verdictTransition.to}. ${revision} ${delta.newlyContradicted.length} new contradiction(s).${guidance} No state changed.`);
   }
   if (name === "opstruth_verify_execution_result") {
     const snapshot = await loadRepositorySnapshot(args.repository_url, env, ctx);

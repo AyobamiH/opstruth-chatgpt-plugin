@@ -72,6 +72,8 @@ async function handoff(overrides = {}) {
 function installFetchMock(
   readme = "# DoneState\nProof & State execution with independent OpsTruth verification.",
   checkStates = [{ status: "completed", conclusion: "success" }],
+  combined = { sha: HEAD, total_count: 0, state: "success", statuses: [] },
+  count,
 ) {
   const original = globalThis.fetch;
   let checkRequest = 0;
@@ -115,10 +117,16 @@ function installFetchMock(
     if (url.hostname === "api.github.com" && url.pathname === `/repos/Example/project/commits/${HEAD}/check-runs`) {
       const state = checkStates[Math.min(checkRequest, checkStates.length - 1)];
       checkRequest += 1;
-      return Response.json({ total_count: 1, check_runs: [{ name: "CI", ...state, html_url: "https://github.com/Example/project/actions/runs/1" }] });
+      const runs = Array.isArray(state) ? state : [state];
+      return Response.json({
+        total_count: count ?? runs.length,
+        check_runs: runs.map((item, index) => ({
+          name: "CI", head_sha: HEAD, html_url: "https://github.com/Example/project/actions/runs/" + (index + 1), ...item,
+        })),
+      });
     }
     if (url.hostname === "api.github.com" && url.pathname === `/repos/Example/project/commits/${HEAD}/status`) {
-      return Response.json({ state: "success", statuses: [] });
+      return Response.json(combined);
     }
     if (url.hostname === "api.github.com" && url.pathname === "/repos/Example/project/contents/README.md") {
       assert.equal(url.searchParams.get("ref"), HEAD);
@@ -217,6 +225,44 @@ test("OpsTruth treats a terminal non-success GitHub check as failed", async () =
     restore();
   }
 });
+
+const green = { status: "completed", conclusion: "success" };
+const red = { status: "completed", conclusion: "failure" };
+const waiting = { status: "in_progress", conclusion: null };
+const combinedCI = (state, sha = HEAD) => ({ sha, state, total_count: 1, statuses: [{ context: "CI", state }] });
+
+for (const [label, runs, combined, expected, count] of [
+  ["absent count", [green], { sha: HEAD, statuses: [] }, "uncertain"],
+  ["empty statuses for another commit", [green], { sha: BASE, total_count: 0, statuses: [] }, "uncertain"],
+  ["wrong check commit", [{ ...green, head_sha: BASE }], undefined, "uncertain"],
+  ["missing check commit", [{ ...green, head_sha: undefined }], undefined, "uncertain"],
+  ["wrong status commit", [], combinedCI("success", BASE), "uncertain"],
+  ["missing status commit", [], combinedCI("success", null), "uncertain"],
+  ["matching status only", [], combinedCI("success"), "verified"],
+  ["success before failure", [green, red], undefined, "failed"],
+  ["failure before success", [red, green], undefined, "failed"],
+  ["success before pending", [green, waiting], undefined, "uncertain"],
+  ["pending before success", [waiting, green], undefined, "uncertain"],
+  ["status failure alongside success", [green], combinedCI("failure"), "failed"],
+  ["status success alongside failure", [red], combinedCI("success"), "failed"],
+  ["matching successes", [green, green], combinedCI("success"), "verified"],
+  ["unrelated failure", [green, { ...red, name: "Optional" }], undefined, "verified"],
+  ["incomplete check page", [green], undefined, "uncertain", 2],
+  ["incomplete status page", [green], { ...combinedCI("success"), total_count: 2 }, "uncertain"],
+]) {
+  test("sealed CI evidence: " + label, async () => {
+    const restore = installFetchMock(undefined, [runs], combined, count);
+    try {
+      const response = await verifyDoneStateHandoff(await handoff(), verificationEnv(), {}, { observedAt: OBSERVED_AT });
+      assert.equal(response.report.decision, expected);
+      assert.equal(response.attestation.decision, expected);
+      assert.equal(await signatureValid(response.attestation), true);
+      assert.equal(response.report.changedState, false);
+    } finally {
+      restore();
+    }
+  });
+}
 
 test("OpsTruth exposes a DoneState-compatible public verifier fingerprint", async () => {
   const identity = (await callTool("opstruth_get_verifier_identity", {}, testSigningEnv(), {})).structuredContent;

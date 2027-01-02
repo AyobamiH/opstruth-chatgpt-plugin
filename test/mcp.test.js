@@ -322,7 +322,7 @@ test("snapshot keeps verified identity under file-tree and optional workflow rat
         params: { name: "opstruth_snapshot_evidence", arguments: { repository_url: "Example/project" } },
       }, new Request("https://example.test/mcp", { method: "POST" }), {}, {});
       const graph = response.result.structuredContent;
-      assert.deepEqual(seen, ["/repos/Example/project", "/repos/Example/project/branches/main", "/repos/Example/project/actions/runs"]);
+      assert.deepEqual(seen, ["/repos/Example/project", "/repos/Example/project/branches/main", "/repos/Example/project/actions/runs", "/repos/Example/project/rules/branches/main"]);
       assert.ok(graph.subject.repositoryId);
       assert.equal(graph.subject.commitSha, "1".repeat(40));
       assert.equal(graph.nodes.some(node => node.type === "ci_run"), !limited);
@@ -331,4 +331,44 @@ test("snapshot keeps verified identity under file-tree and optional workflow rat
   } finally {
     restore();
   }
+});
+
+test("week-apart trusted comparisons give a coarse signal without identifying users or repositories", async () => {
+  const restore = installGithubFetchMock();
+  try {
+    const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+    const writes = [];
+    const env = {
+      OPSTRUTH_RECEIPT_PRIVATE_KEY_PKCS8: privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+      OPSTRUTH_RECEIPT_PUBLIC_KEY_SPKI: publicKey.export({ type: "spki", format: "pem" }).toString(),
+      OPSTRUTH_ANALYTICS: { writeDataPoint: p => writes.push(p) },
+    };
+    const rpc = async (name, args, observedAt, headers = {}) => {
+      const result = await handleRpc({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } },
+        new Request("https://example.test/mcp", { headers }), env, {}, { observedAt });
+      assert.ok(!result.result.isError, result.result.content[0].text);
+      return result.result;
+    };
+    const start = "2026-12-01T12:00:00Z";
+    const end = "2026-12-08T12:00:00Z";
+    const root = { repository_url: "Example/project" };
+    assert.match((await rpc("opstruth_inspect_repository", root, start)).content[0].text, /signed snapshot now/);
+    const before = (await rpc("opstruth_snapshot_evidence", root, start)).structuredContent;
+    const after = (await rpc("opstruth_snapshot_evidence", root, end)).structuredContent;
+    const args = { before, after, trusted_signer_fingerprints: [before.proof.signerFingerprint] };
+    const compare = "opstruth_compare_snapshots";
+    assert.match((await rpc(compare, args, end)).content[0].text, /Same commit/);
+    assert.equal(writes.at(-1).blobs[10], "week_same_revision");
+    assert.ok(!JSON.stringify(writes).includes("Example"));
+    const count = writes.length;
+    await rpc(compare, args, end, { dnt: "1" });
+    assert.equal(writes.length, count);
+    await rpc(compare, args, "2026-12-09T12:00:00Z");
+    assert.equal(writes.at(-1).blobs[10], undefined);
+    await rpc(compare, {before, after}, end);
+    assert.equal(writes.at(-1).blobs[10], undefined);
+    env.OPSTRUTH_GITHUB_APP_ALLOWED_REPOSITORY = "Example/donestate";
+    await rpc(compare, args, end);
+    assert.equal(writes.at(-1).blobs[10], undefined);
+  } finally { restore(); }
 });

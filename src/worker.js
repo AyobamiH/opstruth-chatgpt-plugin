@@ -3,7 +3,7 @@ import { callTool, TOOL_DEFINITIONS } from "./tools.js";
 import { evidenceResource, EVIDENCE_UI_URI } from "./ui.js";
 import { asErrorMessage, htmlResponse, jsonResponse, signingMetadata } from "./utils.js";
 import { landingPage, privacyPage, supportPage, termsPage } from "./pages.js";
-import { classifyToolError, shouldRecordAnalytics, recordFeedbackEvent, recordToolEvent, summarizeToolResult } from "./analytics.js";
+import { comparisonSignal, classifyToolError, shouldRecordAnalytics, recordFeedbackEvent, recordToolEvent, summarizeToolResult } from "./analytics.js";
 import { PLUGIN_VERSION } from "./version.js";
 import { githubAppHealth } from "./github-app.js";
 
@@ -46,7 +46,14 @@ async function handleRpc(payload, request, env, ctx, options = {}) {
     try {
       const toolResult = await callTool(params.name, params.arguments || {}, env, ctx, options);
       const response = rpcResult(id, toolResult);
-      recordToolEvent(env, ctx, request, { tool: params.name, outcome: "success", status: 200, latencyMs: Date.now() - started, ...summarizeToolResult(toolResult) });
+      let comparison = null;
+      if (params.name === "opstruth_compare_snapshots" && shouldRecordAnalytics(request) && env.OPSTRUTH_ANALYTICS) {
+        try {
+          comparison = comparisonSignal(params.arguments, toolResult, (await signingMetadata(env)).signerFingerprint,
+            env.OPSTRUTH_GITHUB_APP_ALLOWED_REPOSITORY);
+        } catch { /* An analytics failure cannot change the verification result. */ }
+      }
+      recordToolEvent(env, ctx, request, { tool: params.name, comparison, outcome: "success", status: 200, latencyMs: Date.now() - started, ...summarizeToolResult(toolResult) });
       return response;
     } catch (error) {
       recordToolEvent(env, ctx, request, { tool: params.name, outcome: "error", status: 200, latencyMs: Date.now() - started, errorCategory: classifyToolError(error) });

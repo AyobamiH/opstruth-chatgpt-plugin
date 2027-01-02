@@ -49,7 +49,7 @@ function normalVerdict(value) {
   return VERDICTS.has(normalized) ? normalized : "none";
 }
 
-export function analyticsPoint({ tool, outcome, status, latencyMs, client, verdict, counts = {}, ciObserved = false, deploymentProbed = false, signedEvidence = false, errorCategory = "none" }) {
+export function analyticsPoint({ tool, outcome, status, latencyMs, client, verdict, counts = {}, ciObserved = false, deploymentProbed = false, signedEvidence = false, comparison, errorCategory = "none" }) {
   return {
     indexes: [TOOL_NAMES.has(tool) ? tool : "unknown"],
     blobs: [
@@ -63,6 +63,7 @@ export function analyticsPoint({ tool, outcome, status, latencyMs, client, verdi
       deploymentProbed ? "deployment_probed" : "deployment_not_probed",
       signedEvidence ? "evidence_signed" : "evidence_unsigned",
       outcome !== "error" ? "none" : ERROR_CATEGORIES.has(errorCategory) && errorCategory !== "none" ? errorCategory : "other",
+      ...(["week_same_revision", "week_changed_revision"].includes(comparison) ? [comparison] : []),
     ],
     doubles: [
       Number.isFinite(latencyMs) ? Math.max(0, Math.round(latencyMs)) : 0,
@@ -127,4 +128,24 @@ export function recordFeedbackEvent(env, ctx, event, request) {
   const write = Promise.resolve().then(() => binding.writeDataPoint(point)).catch(() => undefined);
   if (typeof ctx?.waitUntil === "function") ctx.waitUntil(write);
   return true;
+}
+
+// Only called after signature, digest and subject verification. This measures
+// reuse of evidence, never unique people. Replays can still repeat a count.
+export function comparisonSignal(args, result, serviceSigner, maintainedRepository) {
+  const delta = result?.structuredContent;
+  if (delta?.schema !== "opstruth.evidence-delta" || !serviceSigner) return null;
+  const owner = maintainedRepository?.split("/")[0]?.toLowerCase();
+  for (const side of ["before", "after"]) {
+    const verification = delta[side]?.verification;
+    const name = args[side]?.subject?.repositoryName?.toLowerCase();
+    if (!name || !verification?.valid || !verification.trusted || verification.signerFingerprint !== serviceSigner
+      || name.split("/")[0] === owner || /\/(opstruth-chatgpt-plugin|donestate-review-fixture|donestate-fresh-acceptance)$/.test(name)) return null;
+  }
+  const first = Date.parse(args.before.createdAt);
+  const last = Date.parse(args.after.createdAt);
+  const age = Date.parse(delta.comparedAt) - last;
+  if (!(age >= 0 && age <= 3600000 && last - first >= 7 * 86400000)) return null;
+  if (![args.before, args.after].every(g => /^[a-f0-9]{40}$/i.test(g.subject.commitSha))) return null;
+  return args.before.subject.commitSha === args.after.subject.commitSha ? "week_same_revision" : "week_changed_revision";
 }
