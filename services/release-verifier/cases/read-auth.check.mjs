@@ -295,3 +295,18 @@ test("quota minimum beyond the recovery budget remains explicit",async t=>{
     assert.equal(result.signed,false);assert.equal(calls,1);
   }
 });
+
+test("private App reader preserves the canary boundary and cannot fall back", async t => {
+  const calls = [];
+  const reader = {async fetch(url, init) {
+    calls.push(url);
+    assert.equal(init.method, "GET");
+    assert.equal(init.headers.authorization, undefined);
+    return new Response(null, {status:503});
+  }};
+  const env = {ENABLED:"false", READBACK_RECOVERY_ENABLED:"true", RECOVERY_APP_READER:reader};
+  const recovery = createRecoveryReleaseReader(original,env);
+  await assert.rejects(recovery.observe(original), /recovery_read_credentials_unavailable/);
+  assert.throws(()=>createRecoveryReleaseReader(original,{...env,...readSettings()}), /configuration_invalid/);
+  assert.deepEqual(calls, ["https://opstruth.internal/repos/AyobamiH/agentproof-release-canary"]);
+});
